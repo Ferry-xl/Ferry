@@ -3,6 +3,7 @@
 //! Set `RELAY_TEST_HORIZON_URL` / `RELAY_TEST_DATABASE_URL` to reuse running
 //! services (e.g. `docker compose up`); otherwise containers are started.
 
+pub mod soroban;
 pub mod txbuilder;
 
 use std::time::Duration;
@@ -12,6 +13,7 @@ use relay_stellar::{
     horizon::HorizonClient,
     keys::Keypair,
     network::{Network, STANDALONE_PASSPHRASE},
+    rpc::RpcClient,
 };
 use testcontainers_modules::{
     postgres::Postgres,
@@ -26,6 +28,7 @@ pub struct StellarEnv {
     pub horizon_url: String,
     pub network: Network,
     pub horizon: HorizonClient,
+    pub rpc: RpcClient,
     _container: Option<ContainerAsync<GenericImage>>,
 }
 
@@ -47,7 +50,9 @@ impl StellarEnv {
             }
         };
         let horizon = HorizonClient::new(&url, Duration::from_secs(15))?;
+        let rpc = RpcClient::new(format!("{url}/rpc"), Duration::from_secs(15))?;
         let env = Self {
+            rpc,
             horizon_url: url,
             network: Network::new(STANDALONE_PASSPHRASE),
             horizon,

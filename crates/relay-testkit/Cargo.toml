@@ -19,3 +19,4 @@ anyhow.workspace = true
 rand.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
+sha2.workspace = true

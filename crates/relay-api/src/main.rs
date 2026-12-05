@@ -7,6 +7,7 @@ use relay_api::{AppState, router};
 use relay_stellar::{
     horizon::HorizonClient,
     keys::{EnvSecretSource, Keypair, SecretSource},
+    rpc::RpcClient,
 };
 use relay_worker::{
     config::Settings, monitor::BalanceMonitor, relayer::Relayer, shutdown_signal, telemetry, worker,
@@ -28,6 +29,12 @@ async fn main() -> anyhow::Result<()> {
         .context("database")?;
     relay_db::migrate(&pool).await.context("migrations")?;
     let horizon = HorizonClient::new(&s.horizon_url, Duration::from_secs(10))?;
+    let rpc = RpcClient::new(&s.rpc_url, Duration::from_secs(10))?;
+    let rpc_net = rpc.network().await.context("rpc unreachable")?;
+    anyhow::ensure!(
+        rpc_net.passphrase == s.network.passphrase(),
+        "rpc serves a different network than RELAY_NETWORK_PASSPHRASE"
+    );
     let root = horizon.root().await.context("horizon unreachable")?;
     anyhow::ensure!(
         root.network_passphrase == s.network.passphrase(),
@@ -37,6 +44,7 @@ async fn main() -> anyhow::Result<()> {
     let relayer = Relayer {
         pool: pool.clone(),
         horizon: horizon.clone(),
+        rpc,
         validation: Arc::new(s.validation(HashSet::from([sponsor.public_key()]))),
         sponsor: sponsor.clone(),
         inclusion_fee: s.inclusion_fee,
@@ -45,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
         pool: pool.clone(),
         relayer: relayer.clone(),
         admin_token,
-        max_fee: s.max_fee,
+        fee_limits: s.fee_limits(),
     };
 
     let shutdown = CancellationToken::new();

@@ -6,6 +6,7 @@ use anyhow::Context;
 use relay_stellar::{
     horizon::HorizonClient,
     keys::{EnvSecretSource, Keypair},
+    rpc::RpcClient,
 };
 use relay_worker::{
     config::Settings, monitor::BalanceMonitor, relayer::Relayer, shutdown_signal, telemetry, worker,
@@ -23,10 +24,12 @@ async fn main() -> anyhow::Result<()> {
         .context("database")?;
     relay_db::migrate(&pool).await.context("migrations")?;
     let horizon = HorizonClient::new(&s.horizon_url, Duration::from_secs(10))?;
+    let rpc = RpcClient::new(&s.rpc_url, Duration::from_secs(10))?;
 
     let relayer = Relayer {
         pool: pool.clone(),
         horizon: horizon.clone(),
+        rpc,
         validation: Arc::new(s.validation(HashSet::from([sponsor.public_key()]))),
         sponsor: sponsor.clone(),
         inclusion_fee: s.inclusion_fee,

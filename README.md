@@ -10,8 +10,8 @@ submits it, so end users never need XLM for fees.
 |---|---|---|
 | 0 | Workspace, hashing/signing verified against testnet, local stack | done |
 | a | Classic fee bump relay, status, idempotency, worker, health | done |
-| b | Soroban transactions | next |
-| c | Sponsored account creation, channel accounts | |
+| b | Soroban transactions | done |
+| c | Sponsored account creation, channel accounts | next |
 | d | Tenant budgets, policy, rate limits | |
 | e | Webhooks, admin API | |
 
@@ -19,7 +19,7 @@ submits it, so end users never need XLM for fees.
 
 ```
 crates/
-  relay-stellar/  network IDs, tx hashing, keys, Horizon client, result-code mapping
+  relay-stellar/  network IDs, tx hashing, keys, Horizon and RPC clients, result-code mapping
   relay-core/     inner tx validation, fee math, fee bump building (no I/O)
   relay-db/       Postgres repositories (sqlx, compile-time checked)
   relay-worker/   submission state machine, poller, balance monitor, config (binary: relay-worker)
@@ -65,12 +65,14 @@ For OpenTelemetry traces: `docker compose --profile tracing up -d jaeger`, set
 |---|---|---|
 | `DATABASE_URL` | required | Postgres connection string |
 | `RELAY_HORIZON_URL` | required | Horizon base URL |
-| `RELAY_NETWORK_PASSPHRASE` | required | Checked against Horizon at startup |
+| `RELAY_RPC_URL` | required | Stellar RPC URL (Soroban submission) |
+| `RELAY_NETWORK_PASSPHRASE` | required | Checked against Horizon and RPC at startup |
 | `RELAY_SPONSOR_SECRET_NAME` | `RELAY_SPONSOR_SECRET` | Name of the secret holding the sponsor seed |
 | `RELAY_ADMIN_TOKEN_NAME` | `RELAY_ADMIN_TOKEN` | Name of the secret holding the admin bearer token |
 | `RELAY_BIND` | `127.0.0.1:8080` | Listen address |
 | `RELAY_INCLUSION_FEE` | `100` | Inclusion fee per operation (stroops) |
-| `RELAY_MAX_FEE` | `1000000` | Hard cap on any fee bump fee (stroops) |
+| `RELAY_MAX_FEE` | `1000000` | Cap on the inclusion part of any fee bump (stroops) |
+| `RELAY_MAX_RESOURCE_FEE` | `50000000` | Cap on a Soroban transaction's declared resource fee (stroops) |
 | `RELAY_MAX_TIME_WINDOW_SECS` | `300` | Max allowed `max_time - now` on inner transactions |
 | `RELAY_LOW_BALANCE_STROOPS` | 1,000 XLM | Sponsor balance alert threshold |
 | `RELAY_POLL_INTERVAL_MS` | `1000` | Worker poll interval |
@@ -113,10 +115,31 @@ when the sponsor is below threshold or its balance is unknown or stale.
   any operation source.
 - The inner `fee` may be 0; the sponsor pays `max(inclusion fee, inner rate) × (ops + 1)`.
 
+### Soroban transactions (phase b)
+
+Send the inner transaction exactly as you would submit it yourself: simulated,
+with `SorobanTransactionData` and auth entries attached, and signed. Relay:
+
+- reads the resource fee from `SorobanTransactionData.resource_fee` and pays
+  `resource_fee + max(inclusion fee, inner rate) × 2` (one op plus the bump);
+- rejects `resource_fee_too_high` above `RELAY_MAX_RESOURCE_FEE`;
+- rejects `forbidden_auth_address` if a sponsor or channel account signs any
+  auth entry (including delegates);
+- records the invoked contract ID and host function kind for policy (phase d);
+- submits through RPC `sendTransaction` and tracks with `getTransaction`,
+  falling back to Horizon by outer and inner hash.
+
+The inner `fee` may be 0, even though it is below the resource fee. The
+network accepts this when the transaction is fee-bumped; the integration
+tests confirm it on protocol 30. `fee_charged` is the final fee after the
+network refunds unused resources. For example, 11,917 stroops were reserved
+and 7,042 charged, which matched the sponsor's balance change exactly.
+
 ### Retry behaviour
 
-Submission uses Horizon's `/transactions_async`. The worker polls open
-transactions until final:
+Classic transactions go through Horizon's `/transactions_async`, Soroban
+ones through RPC `sendTransaction`; both are asynchronous. The worker polls
+open transactions until final:
 
 | Outcome | Action |
 |---|---|

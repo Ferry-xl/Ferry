@@ -7,5 +7,6 @@ pub mod horizon;
 pub mod keys;
 pub mod network;
 pub mod results;
+pub mod rpc;
 
 pub use stellar_xdr as xdr;

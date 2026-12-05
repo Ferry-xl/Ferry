@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use crate::soroban::{auth_signer_accounts, host_function_kind, invoked_contract};
 use relay_stellar::{
     address::muxed_to_ed25519,
     envelope::{EnvelopeError, any_valid_signature, decode_envelope, into_v1},
@@ -40,6 +41,10 @@ pub struct ValidatedTx {
     pub op_types: Vec<&'static str>,
     pub kind: TxKind,
     pub max_time: u64,
+    /// Top-level contract invoked, for Soroban contract calls.
+    pub contract_id: Option<[u8; 32]>,
+    /// Host function kind for Soroban (`InvokeContract`, `CreateContract`, ...).
+    pub host_function: Option<&'static str>,
 }
 
 impl ValidatedTx {
@@ -86,10 +91,12 @@ pub enum ValidationError {
     TooEarly,
     #[error("no signature is valid for this network; check the network passphrase")]
     WrongNetworkOrBadSignature,
-    #[error("soroban transaction declares a negative resource fee or a fee below it")]
+    #[error("soroban transaction declares a negative resource fee")]
     BadSorobanFee,
     #[error("soroban transactions must have exactly one operation")]
     SorobanOpCount,
+    #[error("a sponsor or channel account appears in soroban authorization")]
+    ForbiddenAuthAddress,
 }
 
 impl ValidationError {
@@ -109,6 +116,7 @@ impl ValidationError {
             Self::WrongNetworkOrBadSignature => "bad_signature_or_network",
             Self::BadSorobanFee => "bad_soroban_fee",
             Self::SorobanOpCount => "soroban_op_count",
+            Self::ForbiddenAuthAddress => "forbidden_auth_address",
         }
     }
 }
@@ -176,7 +184,9 @@ pub fn validate(
     });
     let kind = match &tx.ext {
         TransactionExt::V1(data) => {
-            if data.resource_fee < 0 || i64::from(tx.fee) < data.resource_fee {
+            // The inner fee may be below the resource fee: when fee-bumped, the
+            // outer fee covers it (verified on a local network, protocol 30).
+            if data.resource_fee < 0 {
                 return Err(ValidationError::BadSorobanFee);
             }
             TxKind::Soroban {
@@ -189,6 +199,21 @@ pub fn validate(
         return Err(ValidationError::SorobanOpCount);
     }
 
+    let mut contract_id = None;
+    let mut host_function = None;
+    for op in tx.operations.iter() {
+        if let OperationBody::InvokeHostFunction(ihf) = &op.body {
+            if auth_signer_accounts(&ihf.auth)
+                .iter()
+                .any(|k| cfg.forbidden_sources.contains(k))
+            {
+                return Err(ValidationError::ForbiddenAuthAddress);
+            }
+            contract_id = invoked_contract(ihf);
+            host_function = Some(host_function_kind(ihf));
+        }
+    }
+
     let hash = tx_hash(cfg.network.id(), tx)?;
     let op_count = u32::try_from(tx.operations.len()).map_err(|_| ValidationError::Malformed)?;
     Ok(ValidatedTx {
@@ -198,6 +223,8 @@ pub fn validate(
         op_types,
         kind,
         max_time: tb.max_time.0,
+        contract_id,
+        host_function,
         envelope: env,
     })
 }

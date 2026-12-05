@@ -16,9 +16,10 @@ use relay_db::{
 };
 use relay_stellar::{
     envelope::encode_envelope,
-    horizon::{AsyncStatus, HorizonClient, TransactionRecord},
+    horizon::{AsyncStatus, HorizonClient},
     keys::Keypair,
     results::{Disposition, decode_result, summarize, summarize_fee_bump},
+    rpc::{RpcClient, SendStatus, TxStatus},
 };
 use time::OffsetDateTime;
 use tracing::{error, info, warn};
@@ -34,6 +35,8 @@ const RESUBMIT_EVERY_SECS: i64 = 15;
 pub struct Relayer {
     pub pool: PgPool,
     pub horizon: HorizonClient,
+    /// Soroban transactions are submitted and tracked through RPC.
+    pub rpc: RpcClient,
     pub sponsor: Arc<Keypair>,
     pub validation: Arc<ValidationConfig>,
     pub inclusion_fee: i64,
@@ -51,14 +54,71 @@ pub enum SubmitOutcome {
     },
 }
 
+/// Result of handing an envelope to Horizon or RPC.
+enum Sent {
+    Accepted,
+    TryAgainLater,
+    Rejected(Option<String>),
+}
+
+struct SendError {
+    transient: bool,
+    message: String,
+}
+
+/// A transaction found in a closed ledger.
+struct Landed {
+    successful: bool,
+    result_xdr: String,
+    fee_charged: Option<i64>,
+    ledger: u32,
+}
+
+fn is_soroban(row: &TransactionRow) -> bool {
+    row.kind == "soroban"
+}
+
 impl Relayer {
+    /// Sends classic transactions to Horizon and Soroban ones to RPC.
+    async fn send(&self, row: &TransactionRow) -> Result<Sent, SendError> {
+        if is_soroban(row) {
+            let r = self
+                .rpc
+                .send_transaction(&row.outer_xdr)
+                .await
+                .map_err(|e| SendError {
+                    transient: e.is_transient(),
+                    message: e.to_string(),
+                })?;
+            Ok(match r.status {
+                SendStatus::Pending | SendStatus::Duplicate => Sent::Accepted,
+                SendStatus::TryAgainLater => Sent::TryAgainLater,
+                SendStatus::Error => Sent::Rejected(r.error_result_xdr),
+            })
+        } else {
+            let r = self
+                .horizon
+                .submit_async(&row.outer_xdr)
+                .await
+                .map_err(|e| SendError {
+                    transient: e.is_transient(),
+                    message: e.to_string(),
+                })?;
+            Ok(match r.tx_status {
+                AsyncStatus::Pending | AsyncStatus::Duplicate => Sent::Accepted,
+                AsyncStatus::TryAgainLater => Sent::TryAgainLater,
+                AsyncStatus::Error => Sent::Rejected(r.error_result_xdr),
+            })
+        }
+    }
+
     /// Submits the row's current outer envelope and records the outcome.
     pub async fn submit(&self, row: &TransactionRow) -> Result<SubmitOutcome, relay_db::Error> {
-        let resp = match self.horizon.submit_async(&row.outer_xdr).await {
+        let sent = match self.send(row).await {
             Ok(r) => r,
-            Err(e) if e.is_transient() => {
+            Err(e) if e.transient => {
                 // The node may or may not have it; the worker checks before resubmitting.
-                warn!(tx_id = %row.id, error = %e, "submission transport error, will retry");
+                warn!(tx_id = %row.id, error = %e.message, "submission transport error, will retry");
                 txs::record_submit(
                     &self.pool,
                     row.id,
@@ -70,20 +130,20 @@ impl Relayer {
                 return Ok(SubmitOutcome::Queued);
             }
             Err(e) => {
-                warn!(tx_id = %row.id, error = %e, "horizon rejected submission");
-                self.fail(row, "submission_rejected", &[], Some(&e.to_string()))
+                warn!(tx_id = %row.id, error = %e.message, "submission refused");
+                self.fail(row, "submission_rejected", &[], Some(&e.message))
                     .await?;
                 return Ok(failed("submission_rejected", vec![]));
             }
         };
 
-        match resp.tx_status {
-            AsyncStatus::Pending | AsyncStatus::Duplicate => {
+        match sent {
+            Sent::Accepted => {
                 txs::record_submit(&self.pool, row.id, Status::Pending, None, FIRST_CHECK_SECS)
                     .await?;
                 Ok(SubmitOutcome::Pending)
             }
-            AsyncStatus::TryAgainLater => {
+            Sent::TryAgainLater => {
                 txs::record_submit(
                     &self.pool,
                     row.id,
@@ -94,9 +154,8 @@ impl Relayer {
                 .await?;
                 Ok(SubmitOutcome::Queued)
             }
-            AsyncStatus::Error => {
-                let Some(summary) = resp
-                    .error_result_xdr
+            Sent::Rejected(result_xdr) => {
+                let Some(summary) = result_xdr
                     .as_deref()
                     .and_then(|x| decode_result(x).ok())
                     .map(|r| summarize_fee_bump(&r))
@@ -216,11 +275,35 @@ impl Relayer {
         Ok(())
     }
 
-    /// Looks the transaction up by outer hash, then by inner hash (covers re-bumps).
-    async fn lookup(&self, row: &TransactionRow) -> Option<TransactionRecord> {
+    /// Finds the transaction in a closed ledger. Soroban: RPC by outer hash.
+    /// Then Horizon by outer and inner hash (inner covers earlier re-bumps).
+    async fn lookup(&self, row: &TransactionRow) -> Option<Landed> {
+        if is_soroban(row) {
+            match self.rpc.get_transaction(&row.outer_hash).await {
+                Ok(r) if r.status != TxStatus::NotFound => {
+                    let result_xdr = r.result_xdr.unwrap_or_default();
+                    let fee_charged = decode_result(&result_xdr).ok().map(|x| x.fee_charged);
+                    return Some(Landed {
+                        successful: r.status == TxStatus::Success,
+                        result_xdr,
+                        fee_charged,
+                        ledger: r.ledger,
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => warn!(tx_id = %row.id, error = %e, "rpc lookup failed"),
+            }
+        }
         for h in [&row.outer_hash, &row.inner_hash] {
             match self.horizon.transaction(h).await {
-                Ok(Some(rec)) => return Some(rec),
+                Ok(Some(rec)) => {
+                    return Some(Landed {
+                        successful: rec.successful,
+                        result_xdr: rec.result_xdr,
+                        fee_charged: Some(rec.fee_charged),
+                        ledger: rec.ledger,
+                    });
+                }
                 Ok(None) => {}
                 Err(e) => {
                     warn!(tx_id = %row.id, error = %e, "transaction lookup failed");
@@ -234,7 +317,7 @@ impl Relayer {
     async fn finalize_from_record(
         &self,
         row: &TransactionRow,
-        rec: &TransactionRecord,
+        rec: &Landed,
     ) -> Result<SubmitOutcome, relay_db::Error> {
         let (code, op_codes) = match decode_result(&rec.result_xdr) {
             Ok(r) => {
@@ -248,7 +331,6 @@ impl Relayer {
         } else {
             Status::Failed
         };
-        let ledger = i32::try_from(rec.ledger).ok();
         txs::finalize(
             &self.pool,
             row.id,
@@ -256,13 +338,13 @@ impl Relayer {
                 status,
                 result_code: &code,
                 op_codes: &op_codes,
-                fee_charged: Some(rec.fee_charged),
-                ledger,
+                fee_charged: rec.fee_charged,
+                ledger: i32::try_from(rec.ledger).ok(),
                 last_error: None,
             },
         )
         .await?;
-        info!(tx_id = %row.id, status = status.as_str(), code = %code, fee_charged = rec.fee_charged, "transaction final");
+        info!(tx_id = %row.id, status = status.as_str(), code = %code, fee_charged = ?rec.fee_charged, "transaction final");
         Ok(if rec.successful {
             SubmitOutcome::Pending
         } else {

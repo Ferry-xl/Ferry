@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use relay_core::feebump::FeeLimits;
 use relay_db::PgPool;
 use relay_worker::relayer::Relayer;
 use secrecy::SecretString;
@@ -11,8 +12,7 @@ pub struct AppState {
     pub pool: PgPool,
     pub relayer: Relayer,
     pub admin_token: Arc<SecretString>,
-    /// Hard cap on outer fee, in stroops.
-    pub max_fee: i64,
+    pub fee_limits: FeeLimits,
 }
 
 impl AppState {

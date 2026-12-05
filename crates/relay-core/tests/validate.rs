@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use relay_core::{
-    feebump::{FeeBumpError, build_fee_bump, checked_fee, required_fee},
+    feebump::{FeeBumpError, FeeLimits, build_fee_bump, checked_fee, required_fee},
     validate::{TxKind, ValidationConfig, ValidationError, check_signatures, validate},
 };
 use relay_stellar::{
@@ -217,7 +217,7 @@ fn fee_math_and_limits() {
     .unwrap();
     assert_eq!(required_fee(&high, 100).unwrap(), 251 * 3);
     assert!(matches!(
-        checked_fee(&high, 100, 500),
+        checked_fee(&high, 100, limits(500, 0)),
         Err(FeeBumpError::FeeTooHigh {
             required: 753,
             limit: 500
@@ -250,4 +250,183 @@ fn fee_bump_is_signed_by_sponsor() {
         &env.signatures
     ));
     assert_eq!(env.tx.fee, 200);
+}
+
+fn limits(max_inclusion_fee: i64, max_resource_fee: i64) -> FeeLimits {
+    FeeLimits {
+        max_inclusion_fee,
+        max_resource_fee,
+    }
+}
+
+mod soroban {
+    use super::*;
+    use relay_stellar::xdr::{
+        AccountId, ContractId, Hash, HostFunction, InvokeContractArgs, InvokeHostFunctionOp,
+        LedgerFootprint, PublicKey, ScAddress, ScSymbol, ScVal, SorobanAddressCredentials,
+        SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+        SorobanCredentials, SorobanResources, SorobanTransactionData, SorobanTransactionDataExt,
+    };
+
+    const CONTRACT: [u8; 32] = [0xC0; 32];
+
+    fn invoke(auth: Vec<SorobanAuthorizationEntry>) -> Operation {
+        let args = InvokeContractArgs {
+            contract_address: ScAddress::Contract(ContractId(Hash(CONTRACT))),
+            function_name: ScSymbol("transfer".try_into().unwrap()),
+            args: VecM::default(),
+        };
+        Operation {
+            source_account: None,
+            body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+                host_function: HostFunction::InvokeContract(args),
+                auth: auth.try_into().unwrap(),
+            }),
+        }
+    }
+
+    fn address_auth(who: [u8; 32]) -> SorobanAuthorizationEntry {
+        SorobanAuthorizationEntry {
+            credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+                address: ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(
+                    who,
+                )))),
+                nonce: 1,
+                signature_expiration_ledger: 100,
+                signature: ScVal::Void,
+            }),
+            root_invocation: SorobanAuthorizedInvocation {
+                function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                    contract_address: ScAddress::Contract(ContractId(Hash(CONTRACT))),
+                    function_name: ScSymbol("transfer".try_into().unwrap()),
+                    args: VecM::default(),
+                }),
+                sub_invocations: VecM::default(),
+            },
+        }
+    }
+
+    fn soroban_tx(src: &Keypair, op: Operation, fee: u32, resource_fee: i64) -> Transaction {
+        let mut t = tx(src, vec![op], tb(0, NOW + 60), fee);
+        t.ext = TransactionExt::V1(SorobanTransactionData {
+            ext: SorobanTransactionDataExt::V0,
+            resources: SorobanResources {
+                footprint: LedgerFootprint {
+                    read_only: VecM::default(),
+                    read_write: VecM::default(),
+                },
+                instructions: 1000,
+                disk_read_bytes: 0,
+                write_bytes: 0,
+            },
+            resource_fee,
+        });
+        t
+    }
+
+    #[test]
+    fn extracts_contract_and_computes_fee() {
+        let (user, sponsor) = (kp(1), kp(2));
+        let c = cfg(&sponsor);
+        let v = validate(
+            &sign(
+                soroban_tx(&user, invoke(vec![]), 50_000, 50_000),
+                &user,
+                &c.network,
+            ),
+            &c,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            v.kind,
+            TxKind::Soroban {
+                resource_fee: 50_000
+            }
+        );
+        assert_eq!(v.contract_id, Some(CONTRACT));
+        assert_eq!(v.host_function, Some("InvokeContract"));
+        // resource fee + base rate * (1 op + the bump)
+        assert_eq!(required_fee(&v, 100).unwrap(), 50_200);
+        assert_eq!(checked_fee(&v, 100, limits(1_000, 50_000)).unwrap(), 50_200);
+        assert!(matches!(
+            checked_fee(&v, 100, limits(1_000, 49_999)),
+            Err(FeeBumpError::ResourceFeeTooHigh {
+                required: 50_000,
+                limit: 49_999
+            })
+        ));
+    }
+
+    #[test]
+    fn inner_fee_below_resource_fee_is_accepted() {
+        let (user, sponsor) = (kp(1), kp(2));
+        let c = cfg(&sponsor);
+        let x = sign(
+            soroban_tx(&user, invoke(vec![]), 0, 50_000),
+            &user,
+            &c.network,
+        );
+        let v = validate(&x, &c, NOW).unwrap();
+        assert_eq!(required_fee(&v, 100).unwrap(), 50_200);
+        let neg = sign(soroban_tx(&user, invoke(vec![]), 0, -1), &user, &c.network);
+        assert_eq!(
+            validate(&neg, &c, NOW).unwrap_err(),
+            ValidationError::BadSorobanFee
+        );
+    }
+
+    #[test]
+    fn sponsor_in_auth_entry_is_rejected() {
+        let (user, sponsor) = (kp(1), kp(2));
+        let c = cfg(&sponsor);
+        let ok = sign(
+            soroban_tx(
+                &user,
+                invoke(vec![address_auth(kp(3).public_key())]),
+                100,
+                50,
+            ),
+            &user,
+            &c.network,
+        );
+        assert!(validate(&ok, &c, NOW).is_ok());
+        let bad = sign(
+            soroban_tx(
+                &user,
+                invoke(vec![address_auth(sponsor.public_key())]),
+                100,
+                50,
+            ),
+            &user,
+            &c.network,
+        );
+        assert_eq!(
+            validate(&bad, &c, NOW).unwrap_err(),
+            ValidationError::ForbiddenAuthAddress
+        );
+    }
+
+    #[test]
+    fn soroban_op_needs_soroban_data_and_single_op() {
+        let (user, sponsor) = (kp(1), kp(2));
+        let c = cfg(&sponsor);
+        let no_data = sign(
+            tx(&user, vec![invoke(vec![])], tb(0, NOW + 60), 100),
+            &user,
+            &c.network,
+        );
+        assert_eq!(
+            validate(&no_data, &c, NOW).unwrap_err(),
+            ValidationError::SorobanOpCount
+        );
+        let mut two = soroban_tx(&user, invoke(vec![]), 100, 50);
+        two.operations = vec![invoke(vec![]), payment([3; 32], None)]
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            validate(&sign(two, &user, &c.network), &c, NOW).unwrap_err(),
+            ValidationError::SorobanOpCount
+        );
+    }
 }

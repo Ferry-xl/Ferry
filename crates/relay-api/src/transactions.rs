@@ -107,19 +107,16 @@ pub async fn submit(
     async move {
         verify_signatures(&st, &v).await?;
 
-        if matches!(v.kind, TxKind::Soroban { .. }) {
-            return Err(ApiError::unprocessable(
-                "soroban_not_supported",
-                "Soroban transactions are not supported yet",
-            ));
-        }
-
-        let fee = checked_fee(&v, st.relayer.inclusion_fee, st.max_fee).map_err(|e| match e {
-            FeeBumpError::FeeTooHigh { .. } => {
-                ApiError::unprocessable("fee_too_high", e.to_string())
-            }
-            other => ApiError::internal(other),
-        })?;
+        let fee =
+            checked_fee(&v, st.relayer.inclusion_fee, st.fee_limits).map_err(|e| match e {
+                FeeBumpError::FeeTooHigh { .. } => {
+                    ApiError::unprocessable("fee_too_high", e.to_string())
+                }
+                FeeBumpError::ResourceFeeTooHigh { .. } => {
+                    ApiError::unprocessable("resource_fee_too_high", e.to_string())
+                }
+                other => ApiError::internal(other),
+            })?;
         let signed = build_fee_bump(&v, &st.relayer.sponsor, &st.relayer.validation.network, fee)
             .map_err(ApiError::internal)?;
         let outer_xdr = encode_envelope(&signed.envelope).map_err(ApiError::internal)?;
@@ -136,12 +133,15 @@ pub async fn submit(
             tenant_id: tenant,
             inner_hash: v.hash_hex(),
             outer_hash: hex::encode(signed.hash),
-            kind: "classic",
+            kind: match v.kind {
+                TxKind::Classic => "classic",
+                TxKind::Soroban { .. } => "soroban",
+            },
             end_user: encode_g(&v.source),
             inner_xdr,
             outer_xdr,
             outer_fee: fee,
-            max_fee: st.max_fee,
+            max_fee: st.fee_limits.max_outer_fee(&v),
             inner_max_time: max_time,
         };
         let id = match txs::insert(&st.pool, &new, idem.as_ref()).await? {

@@ -10,6 +10,7 @@ use relay_stellar::network::Network;
 pub struct Settings {
     pub database_url: String,
     pub horizon_url: String,
+    pub rpc_url: String,
     pub network: Network,
     pub bind: SocketAddr,
     /// Name of the secret holding the sponsor seed.
@@ -18,8 +19,10 @@ pub struct Settings {
     pub admin_token_name: String,
     /// Inclusion fee per operation, in stroops.
     pub inclusion_fee: i64,
-    /// Hard cap on the outer fee for any transaction, in stroops.
+    /// Cap on the inclusion part of any fee bump, in stroops.
     pub max_fee: i64,
+    /// Cap on the Soroban resource fee of any inner transaction, in stroops.
+    pub max_resource_fee: i64,
     pub max_time_window_secs: u64,
     pub low_balance_stroops: i64,
     pub poll_interval: Duration,
@@ -33,6 +36,7 @@ impl Settings {
         Ok(Self {
             database_url: req("DATABASE_URL")?,
             horizon_url: req("RELAY_HORIZON_URL")?,
+            rpc_url: req("RELAY_RPC_URL")?,
             network: Network::new(req("RELAY_NETWORK_PASSPHRASE")?),
             bind: opt("RELAY_BIND", SocketAddr::from(([127, 0, 0, 1], 8080)))?,
             sponsor_secret_name: opt(
@@ -42,12 +46,20 @@ impl Settings {
             admin_token_name: opt("RELAY_ADMIN_TOKEN_NAME", "RELAY_ADMIN_TOKEN".to_owned())?,
             inclusion_fee: opt("RELAY_INCLUSION_FEE", 100)?,
             max_fee: opt("RELAY_MAX_FEE", 1_000_000)?,
+            max_resource_fee: opt("RELAY_MAX_RESOURCE_FEE", 50_000_000)?,
             max_time_window_secs: opt("RELAY_MAX_TIME_WINDOW_SECS", 300)?,
             low_balance_stroops: opt("RELAY_LOW_BALANCE_STROOPS", 1_000 * 10_000_000)?,
             poll_interval: Duration::from_millis(opt("RELAY_POLL_INTERVAL_MS", 1_000)?),
             balance_check_interval: Duration::from_secs(opt("RELAY_BALANCE_CHECK_SECS", 30)?),
             shutdown_grace: Duration::from_secs(opt("RELAY_SHUTDOWN_GRACE_SECS", 30)?),
         })
+    }
+
+    pub fn fee_limits(&self) -> relay_core::feebump::FeeLimits {
+        relay_core::feebump::FeeLimits {
+            max_inclusion_fee: self.max_fee,
+            max_resource_fee: self.max_resource_fee,
+        }
     }
 
     pub fn validation(&self, forbidden: HashSet<[u8; 32]>) -> ValidationConfig {
