@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sponsor_status (account, balance_stroops, low, checked_at)\n           VALUES ($1, $2, $3, now())\n           ON CONFLICT (account) DO UPDATE\n           SET balance_stroops = EXCLUDED.balance_stroops, low = EXCLUDED.low, checked_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6d50f7c594069dbc023d9ed6dd6ddb3d6c8ccb854427ecaeed89a523cd8d75c6"
+}

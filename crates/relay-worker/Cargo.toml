@@ -1,0 +1,32 @@
+[package]
+name = "relay-worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+relay-stellar.workspace = true
+relay-core.workspace = true
+relay-db.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-opentelemetry.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-otlp.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+time.workspace = true
+uuid.workspace = true
+secrecy.workspace = true
+hex.workspace = true
+
+[[bin]]
+name = "relay-worker"
+path = "src/main.rs"

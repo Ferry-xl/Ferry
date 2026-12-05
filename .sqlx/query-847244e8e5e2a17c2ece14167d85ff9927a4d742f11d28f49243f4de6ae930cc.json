@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE transactions\n           SET status = $2, last_error = $3, attempts = attempts + 1, last_submit_at = now(),\n               next_check_at = now() + make_interval(secs => $4), updated_at = now()\n           WHERE id = $1 AND status IN ('submitting', 'pending')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "847244e8e5e2a17c2ece14167d85ff9927a4d742f11d28f49243f4de6ae930cc"
+}

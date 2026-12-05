@@ -1,0 +1,89 @@
+//! Process configuration, read from environment variables.
+
+use std::{collections::HashSet, net::SocketAddr, time::Duration};
+
+use anyhow::{Context, Result};
+use relay_core::validate::ValidationConfig;
+use relay_stellar::network::Network;
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub database_url: String,
+    pub horizon_url: String,
+    pub rpc_url: String,
+    pub network: Network,
+    pub bind: SocketAddr,
+    /// Name of the secret holding the sponsor seed.
+    pub sponsor_secret_name: String,
+    /// Name of the secret holding the admin bearer token.
+    pub admin_token_name: String,
+    /// Inclusion fee per operation, in stroops.
+    pub inclusion_fee: i64,
+    /// Cap on the inclusion part of any fee bump, in stroops.
+    pub max_fee: i64,
+    /// Cap on the Soroban resource fee of any inner transaction, in stroops.
+    pub max_resource_fee: i64,
+    pub max_time_window_secs: u64,
+    pub low_balance_stroops: i64,
+    pub poll_interval: Duration,
+    pub balance_check_interval: Duration,
+    /// Shutdown waits at most this long for in-flight work.
+    pub shutdown_grace: Duration,
+}
+
+impl Settings {
+    pub fn from_env() -> Result<Self> {
+        Ok(Self {
+            database_url: req("DATABASE_URL")?,
+            horizon_url: req("RELAY_HORIZON_URL")?,
+            rpc_url: req("RELAY_RPC_URL")?,
+            network: Network::new(req("RELAY_NETWORK_PASSPHRASE")?),
+            bind: opt("RELAY_BIND", SocketAddr::from(([127, 0, 0, 1], 8080)))?,
+            sponsor_secret_name: opt(
+                "RELAY_SPONSOR_SECRET_NAME",
+                "RELAY_SPONSOR_SECRET".to_owned(),
+            )?,
+            admin_token_name: opt("RELAY_ADMIN_TOKEN_NAME", "RELAY_ADMIN_TOKEN".to_owned())?,
+            inclusion_fee: opt("RELAY_INCLUSION_FEE", 100)?,
+            max_fee: opt("RELAY_MAX_FEE", 1_000_000)?,
+            max_resource_fee: opt("RELAY_MAX_RESOURCE_FEE", 50_000_000)?,
+            max_time_window_secs: opt("RELAY_MAX_TIME_WINDOW_SECS", 300)?,
+            low_balance_stroops: opt("RELAY_LOW_BALANCE_STROOPS", 1_000 * 10_000_000)?,
+            poll_interval: Duration::from_millis(opt("RELAY_POLL_INTERVAL_MS", 1_000)?),
+            balance_check_interval: Duration::from_secs(opt("RELAY_BALANCE_CHECK_SECS", 30)?),
+            shutdown_grace: Duration::from_secs(opt("RELAY_SHUTDOWN_GRACE_SECS", 30)?),
+        })
+    }
+
+    pub fn fee_limits(&self) -> relay_core::feebump::FeeLimits {
+        relay_core::feebump::FeeLimits {
+            max_inclusion_fee: self.max_fee,
+            max_resource_fee: self.max_resource_fee,
+        }
+    }
+
+    pub fn validation(&self, forbidden: HashSet<[u8; 32]>) -> ValidationConfig {
+        ValidationConfig {
+            network: self.network.clone(),
+            max_time_window_secs: self.max_time_window_secs,
+            min_time_skew_secs: 5,
+            forbidden_sources: forbidden,
+        }
+    }
+}
+
+fn req(name: &str) -> Result<String> {
+    std::env::var(name).with_context(|| format!("{name} is not set"))
+}
+
+fn opt<T: std::str::FromStr>(name: &str, default: T) -> Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    match std::env::var(name) {
+        Ok(v) => v
+            .parse()
+            .map_err(|e| anyhow::anyhow!("{name} is invalid: {e}")),
+        Err(_) => Ok(default),
+    }
+}

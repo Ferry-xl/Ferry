@@ -1,0 +1,27 @@
+# Local development stack: Postgres, a private Stellar network, optional tracing UI.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: relay
+      POSTGRES_DB: relay
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relay"]
+      interval: 2s
+      retries: 30
+
+  stellar:
+    image: stellar/quickstart:latest
+    command: ["--local", "--enable", "core,horizon,rpc"]
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/friendbot?addr=GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7 >/dev/null || curl -sf http://localhost:8000/ | grep -q core_latest_ledger"]
+      interval: 5s
+      retries: 60
+
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    profiles: ["tracing"]
+    ports: ["16686:16686", "4317:4317"]
