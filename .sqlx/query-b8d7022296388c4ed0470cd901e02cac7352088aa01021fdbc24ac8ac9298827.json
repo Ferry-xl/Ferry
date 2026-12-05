@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE transactions\n           SET outer_hash = $2, outer_xdr = $3, outer_fee = $4, status = 'submitting',\n               next_check_at = now(), updated_at = now()\n           WHERE id = $1 AND status IN ('submitting', 'pending')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b8d7022296388c4ed0470cd901e02cac7352088aa01021fdbc24ac8ac9298827"
+}

@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account, balance_stroops, low, checked_at FROM sponsor_status WHERE account = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sponsor_status",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "balance_stroops",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sponsor_status",
+            "name": "balance_stroops"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "low",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sponsor_status",
+            "name": "low"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "checked_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sponsor_status",
+            "name": "checked_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a779765aa69d2020e0fc903bd837a2129ea663b67a5069773562214f898d6b0c"
+}

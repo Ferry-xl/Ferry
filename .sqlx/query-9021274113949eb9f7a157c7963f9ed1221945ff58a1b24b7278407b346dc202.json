@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO transactions\n             (id, tenant_id, inner_hash, outer_hash, kind, end_user, status,\n              inner_xdr, outer_xdr, outer_fee, max_fee, inner_max_time)\n           VALUES ($1, $2, $3, $4, $5, $6, 'submitting', $7, $8, $9, $10, $11)\n           ON CONFLICT (inner_hash) DO NOTHING\n           RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9021274113949eb9f7a157c7963f9ed1221945ff58a1b24b7278407b346dc202"
+}

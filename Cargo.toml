@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+relay-stellar = { path = "crates/relay-stellar" }
+relay-core = { path = "crates/relay-core" }
+relay-db = { path = "crates/relay-db" }
+relay-worker = { path = "crates/relay-worker" }
+relay-testkit = { path = "crates/relay-testkit" }
+
+stellar-xdr = { version = "30.0.0", default-features = false, features = ["std", "base64"] }
+stellar-strkey = "1.0.1"
+ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
+sha2 = "0.11"
+zeroize = { version = "1.9", features = ["derive"] }
+secrecy = "0.10"
+hex = "0.4"
+rand = "0.9"
+
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+axum = "0.8.9"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "request-id", "util"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "migrate", "uuid", "time", "json"] }
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-opentelemetry = "0.34"
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic", "trace"] }
+
+testcontainers-modules = { version = "0.15", features = ["postgres", "http_wait"] }
+
+[profile.dev.package."*"]
+opt-level = 1
