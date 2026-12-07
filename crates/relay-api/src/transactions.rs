@@ -2,7 +2,7 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 use relay_core::{
@@ -18,7 +18,7 @@ use relay_stellar::{
     xdr::TransactionEnvelope,
 };
 use relay_worker::relayer::{SubmitOutcome, unix_now};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tracing::{Instrument, info};
@@ -40,43 +40,43 @@ pub struct SubmitRequest {
     pub xdr: String,
 }
 
-#[derive(Serialize)]
-pub struct TransactionView {
-    pub id: Uuid,
-    pub status: String,
-    pub kind: String,
-    pub inner_hash: String,
-    pub outer_hash: String,
-    pub end_user: String,
-    pub fee_bump_fee: i64,
-    pub fee_charged: Option<i64>,
-    pub ledger: Option<i32>,
-    pub result_code: Option<String>,
-    pub op_codes: Vec<String>,
-    #[serde(with = "time::serde::rfc3339")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339")]
-    pub updated_at: OffsetDateTime,
+pub use relay_worker::views::TransactionView;
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    pub status: Option<String>,
+    /// Transaction ID from a previous page; returns older transactions.
+    pub before: Option<Uuid>,
+    pub limit: Option<i64>,
 }
 
-impl From<TransactionRow> for TransactionView {
-    fn from(r: TransactionRow) -> Self {
-        Self {
-            id: r.id,
-            status: r.status,
-            kind: r.kind,
-            inner_hash: r.inner_hash,
-            outer_hash: r.outer_hash,
-            end_user: r.end_user,
-            fee_bump_fee: r.outer_fee,
-            fee_charged: r.fee_charged,
-            ledger: r.ledger,
-            result_code: r.result_code,
-            op_codes: r.op_codes,
-            created_at: r.created_at,
-            updated_at: r.updated_at,
-        }
+/// Rejects unknown status filters.
+pub(crate) fn status_filter(s: Option<&str>) -> Result<Option<&str>, ApiError> {
+    match s {
+        None => Ok(None),
+        Some(v) if txs::Status::parse(v).is_some() => Ok(Some(v)),
+        Some(_) => Err(ApiError::unprocessable(
+            "invalid_status",
+            "status must be submitting, pending, success or failed",
+        )),
     }
+}
+
+/// `GET /v1/transactions`: the tenant's transactions, newest first.
+pub async fn list(
+    TenantAuth(tenant): TenantAuth,
+    State(st): State<AppState>,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<Vec<TransactionView>>, ApiError> {
+    let rows = txs::list(
+        &st.pool,
+        Some(tenant),
+        status_filter(q.status.as_deref())?,
+        q.before,
+        crate::webhooks::page_limit(q.limit)?,
+    )
+    .await?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
 pub async fn get(

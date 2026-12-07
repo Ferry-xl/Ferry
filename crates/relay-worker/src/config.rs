@@ -21,6 +21,11 @@ pub struct Settings {
     pub sponsor_secret_name: String,
     /// Name of the secret holding the admin bearer token.
     pub admin_token_name: String,
+    /// Name of the secret webhook signing secrets are derived from. Webhooks
+    /// are disabled when it is not set.
+    pub webhook_key_name: String,
+    /// Allow http and private-network webhook URLs (local development only).
+    pub webhook_allow_insecure: bool,
     /// Inclusion fee per operation, in stroops.
     pub inclusion_fee: i64,
     /// Cap on the inclusion part of any fee bump, in stroops.
@@ -53,6 +58,8 @@ impl Settings {
                 "RELAY_SPONSOR_SECRET".to_owned(),
             )?,
             admin_token_name: opt("RELAY_ADMIN_TOKEN_NAME", "RELAY_ADMIN_TOKEN".to_owned())?,
+            webhook_key_name: opt("RELAY_WEBHOOK_KEY_NAME", "RELAY_WEBHOOK_KEY".to_owned())?,
+            webhook_allow_insecure: opt("RELAY_WEBHOOK_ALLOW_INSECURE", false)?,
             inclusion_fee: opt("RELAY_INCLUSION_FEE", 100)?,
             max_fee: opt("RELAY_MAX_FEE", 1_000_000)?,
             max_resource_fee: opt("RELAY_MAX_RESOURCE_FEE", 50_000_000)?,
@@ -109,5 +116,22 @@ where
             .parse()
             .map_err(|e| anyhow::anyhow!("{name} is invalid: {e}")),
         Err(_) => Ok(default),
+    }
+}
+
+/// Loads the webhook signing key; `None` (webhooks disabled) when unset.
+pub async fn webhook_signer(
+    secrets: &impl relay_stellar::keys::SecretSource,
+    name: &str,
+) -> Result<Option<crate::webhooks::WebhookSigner>> {
+    match secrets.secret(name).await {
+        Ok(key) if !secrecy::ExposeSecret::expose_secret(&key).is_empty() => {
+            Ok(Some(crate::webhooks::WebhookSigner::new(&key)?))
+        }
+        Ok(_) | Err(relay_stellar::keys::KeyError::Missing(_)) => {
+            tracing::warn!("{name} is not set; webhooks are disabled");
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
     }
 }

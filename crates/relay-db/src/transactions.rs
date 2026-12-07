@@ -406,6 +406,22 @@ pub async fn finalize(pool: &PgPool, id: Uuid, r: &FinalResult<'_>) -> Result<bo
         .execute(&mut *db)
         .await?;
     }
+    // Outbox: the event commits with the state change, or not at all.
+    sqlx::query!(
+        r#"INSERT INTO webhook_deliveries (id, tenant_id, event, transaction_id)
+           SELECT $2, t.tenant_id, $3, t.id
+           FROM transactions t JOIN webhooks w ON w.tenant_id = t.tenant_id
+           WHERE t.id = $1"#,
+        id,
+        Uuid::now_v7(),
+        if r.status == Status::Success {
+            crate::webhooks::EVENT_SUCCEEDED
+        } else {
+            crate::webhooks::EVENT_FAILED
+        }
+    )
+    .execute(&mut *db)
+    .await?;
     sqlx::query!(
         r#"UPDATE channel_accounts c SET lease_id = NULL, leased_until = NULL
            FROM account_requests a
@@ -441,4 +457,48 @@ pub async fn find_idempotent(
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| (r.request_hash, r.transaction_id)))
+}
+
+/// Transactions newest first. `before` is an ID cursor from a previous page
+/// (IDs are time-ordered UUIDv7).
+pub async fn list(
+    pool: &PgPool,
+    tenant_id: Option<Uuid>,
+    status: Option<&str>,
+    before: Option<Uuid>,
+    limit: i64,
+) -> Result<Vec<TransactionRow>, sqlx::Error> {
+    sqlx::query_as!(
+        TransactionRow,
+        r#"SELECT id, tenant_id, inner_hash, outer_hash, kind, end_user, status, inner_xdr,
+                  outer_xdr, outer_fee, max_fee, inner_max_time, fee_charged, ledger,
+                  result_code, op_codes, attempts, last_error, last_submit_at,
+                  created_at, updated_at
+           FROM transactions
+           WHERE ($1::uuid IS NULL OR tenant_id = $1)
+             AND ($2::text IS NULL OR status = $2)
+             AND ($3::uuid IS NULL OR id < $3)
+           ORDER BY id DESC LIMIT $4"#,
+        tenant_id,
+        status,
+        before,
+        limit
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// A transaction by ID, any tenant (admin and webhooks).
+pub async fn get_any(pool: &PgPool, id: Uuid) -> Result<Option<TransactionRow>, sqlx::Error> {
+    sqlx::query_as!(
+        TransactionRow,
+        r#"SELECT id, tenant_id, inner_hash, outer_hash, kind, end_user, status, inner_xdr,
+                  outer_xdr, outer_fee, max_fee, inner_max_time, fee_charged, ledger,
+                  result_code, op_codes, attempts, last_error, last_submit_at,
+                  created_at, updated_at
+           FROM transactions WHERE id = $1"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
 }

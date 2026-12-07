@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO webhook_deliveries (id, tenant_id, event, transaction_id)\n           SELECT $2, t.tenant_id, $3, t.id\n           FROM transactions t JOIN webhooks w ON w.tenant_id = t.tenant_id\n           WHERE t.id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c5ad593d7d23b95f7093d3bbc6b7a2d07b477388c260b4fd3bf67186508b25b"
+}

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use relay_core::{accounts::Channels, feebump::FeeLimits};
 use relay_db::PgPool;
-use relay_worker::relayer::Relayer;
+use relay_worker::{relayer::Relayer, webhooks::WebhookSigner};
 use secrecy::SecretString;
 
 use crate::policy::RateLimits;
@@ -20,6 +20,9 @@ pub struct AppState {
     /// Validity of a prepared account creation, in seconds.
     pub account_ttl_secs: u64,
     pub rate_limits: Arc<RateLimits>,
+    /// `None` when no webhook signing key is configured.
+    pub webhooks: Option<Arc<WebhookSigner>>,
+    pub webhook_allow_insecure: bool,
 }
 
 impl AppState {

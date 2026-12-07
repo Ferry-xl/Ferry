@@ -5,6 +5,7 @@ pub mod policy;
 pub mod sponsor;
 pub mod tenants;
 pub mod transactions;
+pub mod webhooks;
 
 pub use sqlx::{Error, PgPool};
 

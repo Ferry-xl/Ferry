@@ -7,7 +7,12 @@ use relay_api::{AppState, router};
 use relay_core::{accounts::Channels, feebump::FeeLimits};
 use relay_stellar::{keys::Keypair, network::Network};
 use relay_testkit::{PgEnv, StellarEnv};
-use relay_worker::{channels::Bootstrap, relayer::Relayer, worker};
+use relay_worker::{
+    channels::Bootstrap,
+    relayer::Relayer,
+    webhooks::{Dispatcher, WebhookSigner, http_client},
+    worker,
+};
 use reqwest::StatusCode;
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -16,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 pub const ADMIN: &str = "test-admin-token";
 pub const MAX_RESOURCE_FEE: i64 = 50_000_000;
 pub const CHANNELS: u32 = 2;
+pub const WEBHOOK_KEY: &str = "test-webhook-key-at-least-32-bytes-long";
 
 pub struct Harness {
     pub stellar: StellarEnv,
@@ -64,6 +70,7 @@ impl Harness {
             }),
             inclusion_fee: 100,
         };
+        let signer = Arc::new(WebhookSigner::new(&SecretString::from(WEBHOOK_KEY)).unwrap());
         let state = AppState {
             pool: pool.clone(),
             relayer: relayer.clone(),
@@ -75,6 +82,9 @@ impl Harness {
             channels: channels.clone(),
             account_ttl_secs: 60,
             rate_limits: Default::default(),
+            webhooks: Some(signer.clone()),
+            // Test receivers listen on 127.0.0.1 over http.
+            webhook_allow_insecure: true,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -90,6 +100,15 @@ impl Harness {
             Duration::from_millis(250),
             shutdown.clone(),
         ));
+        tokio::spawn(
+            Dispatcher {
+                pool: pool.clone(),
+                client: http_client(true).unwrap(),
+                signer,
+                allow_insecure: true,
+            }
+            .run(Duration::from_millis(250), shutdown.clone()),
+        );
 
         let http = reqwest::Client::new();
         let created: Value = http

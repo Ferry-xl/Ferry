@@ -11,8 +11,13 @@ use relay_stellar::{
     rpc::RpcClient,
 };
 use relay_worker::{
-    channels::Bootstrap, config::Settings, monitor::BalanceMonitor, relayer::Relayer,
-    shutdown_signal, telemetry, worker,
+    channels::Bootstrap,
+    config::{Settings, webhook_signer},
+    monitor::BalanceMonitor,
+    relayer::Relayer,
+    shutdown_signal, telemetry,
+    webhooks::{Dispatcher, http_client},
+    worker,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -68,6 +73,9 @@ async fn main() -> anyhow::Result<()> {
         sponsor: sponsor.clone(),
         inclusion_fee: s.inclusion_fee,
     };
+    let webhooks = webhook_signer(&secrets, &s.webhook_key_name)
+        .await?
+        .map(Arc::new);
     let state = AppState {
         pool: pool.clone(),
         relayer: relayer.clone(),
@@ -76,6 +84,8 @@ async fn main() -> anyhow::Result<()> {
         channels,
         account_ttl_secs: s.account_ttl_secs,
         rate_limits: Default::default(),
+        webhooks: webhooks.clone(),
+        webhook_allow_insecure: s.webhook_allow_insecure,
     };
 
     let shutdown = CancellationToken::new();
@@ -86,6 +96,17 @@ async fn main() -> anyhow::Result<()> {
             s.poll_interval,
             shutdown.clone(),
         )));
+        if let Some(signer) = webhooks {
+            background.push(tokio::spawn(
+                Dispatcher {
+                    pool: pool.clone(),
+                    client: http_client(s.webhook_allow_insecure)?,
+                    signer,
+                    allow_insecure: s.webhook_allow_insecure,
+                }
+                .run(s.poll_interval, shutdown.clone()),
+            ));
+        }
         let monitor = BalanceMonitor {
             pool,
             horizon,

@@ -55,6 +55,7 @@ opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic", "trace"] }
 
 futures = "0.3"
 governor = "0.10"
+hmac = "0.13"
 testcontainers-modules = { version = "0.15", features = ["postgres", "http_wait"] }
 
 [profile.dev.package."*"]

@@ -1,13 +1,15 @@
-//! Admin endpoints: tenant creation and tenant policy.
+//! Admin endpoints: tenants, API keys, policy, transactions and channels.
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use relay_core::policy::is_operation_name;
 use relay_db::policy::PolicyRow;
+use relay_db::tenants::{ApiKeyRow, TenantRow};
 use relay_stellar::address::{encode_contract, parse_contract};
+use relay_worker::views::TransactionView;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -203,4 +205,239 @@ pub async fn patch_policy(
         .await?
         .ok_or_else(ApiError::not_found)?;
     Ok(Json(p.into()))
+}
+
+#[derive(Deserialize)]
+pub struct Page {
+    pub before: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct TenantView {
+    pub id: Uuid,
+    pub name: String,
+    pub status: String,
+    pub sponsored_accounts: i32,
+    /// Fees charged or held today (UTC), in stroops.
+    pub fee_today_stroops: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: time::OffsetDateTime,
+}
+
+impl From<TenantRow> for TenantView {
+    fn from(t: TenantRow) -> Self {
+        Self {
+            id: t.id,
+            name: t.name,
+            status: t.status,
+            sponsored_accounts: t.sponsored_accounts,
+            fee_today_stroops: t.fee_today,
+            created_at: t.created_at,
+        }
+    }
+}
+
+/// `GET /admin/v1/tenants`: newest first.
+pub async fn list_tenants(
+    _: AdminAuth,
+    State(st): State<AppState>,
+    Query(q): Query<Page>,
+) -> Result<Json<Vec<TenantView>>, ApiError> {
+    let limit = crate::webhooks::page_limit(q.limit)?;
+    let rows = relay_db::tenants::list(&st.pool, q.before, limit).await?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+pub async fn get_tenant(
+    _: AdminAuth,
+    State(st): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<TenantView>, ApiError> {
+    let t = relay_db::tenants::get(&st.pool, id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(t.into()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TenantPatch {
+    pub name: Option<String>,
+    /// `active` or `suspended`. Suspended tenants' keys are refused; their
+    /// open transactions still complete.
+    pub status: Option<String>,
+}
+
+pub async fn patch_tenant(
+    _: AdminAuth,
+    State(st): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(p): Json<TenantPatch>,
+) -> Result<Json<TenantView>, ApiError> {
+    let name = p.name.as_deref().map(str::trim);
+    if name.is_some_and(|n| n.is_empty() || n.len() > 200) {
+        return Err(ApiError::unprocessable(
+            "invalid_name",
+            "name must be 1-200 characters",
+        ));
+    }
+    if p.status
+        .as_deref()
+        .is_some_and(|s| s != "active" && s != "suspended")
+    {
+        return Err(ApiError::unprocessable(
+            "invalid_status",
+            "status must be active or suspended",
+        ));
+    }
+    if !relay_db::tenants::update(&st.pool, id, name, p.status.as_deref()).await? {
+        return Err(ApiError::not_found());
+    }
+    tracing::info!(tenant = %id, status = ?p.status, "tenant updated");
+    let t = relay_db::tenants::get(&st.pool, id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(t.into()))
+}
+
+#[derive(Serialize)]
+pub struct ApiKeyView {
+    pub id: Uuid,
+    pub prefix: String,
+    /// The full key, shown only when created.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: time::OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub revoked_at: Option<time::OffsetDateTime>,
+}
+
+impl From<ApiKeyRow> for ApiKeyView {
+    fn from(k: ApiKeyRow) -> Self {
+        Self {
+            id: k.id,
+            prefix: k.prefix,
+            api_key: None,
+            created_at: k.created_at,
+            revoked_at: k.revoked_at,
+        }
+    }
+}
+
+pub async fn list_keys(
+    _: AdminAuth,
+    State(st): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<ApiKeyView>>, ApiError> {
+    relay_db::tenants::get(&st.pool, id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let keys = relay_db::tenants::list_keys(&st.pool, id).await?;
+    Ok(Json(keys.into_iter().map(Into::into).collect()))
+}
+
+/// `POST /admin/v1/tenants/{id}/keys`: an additional key, for rotation.
+pub async fn create_key(
+    _: AdminAuth,
+    State(st): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<(StatusCode, Json<ApiKeyView>), ApiError> {
+    relay_db::tenants::get(&st.pool, id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let key = generate_key();
+    let key_id = relay_db::tenants::insert_api_key(&st.pool, id, &key.prefix, &key.hash).await?;
+    tracing::info!(tenant = %id, %key_id, "api key created");
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiKeyView {
+            id: key_id,
+            prefix: key.prefix,
+            api_key: Some(key.token),
+            created_at: time::OffsetDateTime::now_utc(),
+            revoked_at: None,
+        }),
+    ))
+}
+
+pub async fn revoke_key(
+    _: AdminAuth,
+    State(st): State<AppState>,
+    Path((id, key_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    if relay_db::tenants::revoke_key(&st.pool, id, key_id).await? {
+        tracing::info!(tenant = %id, %key_id, "api key revoked");
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found())
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TransactionQuery {
+    pub tenant_id: Option<Uuid>,
+    pub status: Option<String>,
+    pub before: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct AdminTransactionView {
+    pub tenant_id: Uuid,
+    #[serde(flatten)]
+    pub transaction: TransactionView,
+}
+
+/// `GET /admin/v1/transactions`: all tenants, newest first.
+pub async fn list_transactions(
+    _: AdminAuth,
+    State(st): State<AppState>,
+    Query(q): Query<TransactionQuery>,
+) -> Result<Json<Vec<AdminTransactionView>>, ApiError> {
+    let rows = relay_db::transactions::list(
+        &st.pool,
+        q.tenant_id,
+        crate::transactions::status_filter(q.status.as_deref())?,
+        q.before,
+        crate::webhooks::page_limit(q.limit)?,
+    )
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| AdminTransactionView {
+                tenant_id: r.tenant_id,
+                transaction: r.into(),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize)]
+pub struct ChannelView {
+    pub account: String,
+    pub leased: bool,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub leased_until: Option<time::OffsetDateTime>,
+    pub account_request_id: Option<Uuid>,
+}
+
+/// `GET /admin/v1/channels`: configured channels that exist on-chain.
+pub async fn list_channels(
+    _: AdminAuth,
+    State(st): State<AppState>,
+) -> Result<Json<Vec<ChannelView>>, ApiError> {
+    let now = time::OffsetDateTime::now_utc();
+    let rows = relay_db::accounts::list_channels(&st.pool, &st.channels.addresses()).await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|c| ChannelView {
+                leased: c.leased_until.is_some_and(|t| t >= now),
+                account: c.public_key,
+                leased_until: c.leased_until,
+                account_request_id: c.lease_id,
+            })
+            .collect(),
+    ))
 }

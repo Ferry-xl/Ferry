@@ -11,8 +11,13 @@ use relay_stellar::{
     rpc::RpcClient,
 };
 use relay_worker::{
-    channels::Bootstrap, config::Settings, monitor::BalanceMonitor, relayer::Relayer,
-    shutdown_signal, telemetry, worker,
+    channels::Bootstrap,
+    config::{Settings, webhook_signer},
+    monitor::BalanceMonitor,
+    relayer::Relayer,
+    shutdown_signal, telemetry,
+    webhooks::{Dispatcher, http_client},
+    worker,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -53,22 +58,36 @@ async fn main() -> anyhow::Result<()> {
         inclusion_fee: s.inclusion_fee,
     };
     let monitor = BalanceMonitor {
-        pool,
+        pool: pool.clone(),
         horizon,
         account: sponsor.address(),
         threshold_stroops: s.low_balance_stroops,
     };
 
+    let signer = webhook_signer(&EnvSecretSource, &s.webhook_key_name).await?;
+
     let shutdown = CancellationToken::new();
     let w = tokio::spawn(worker::run(relayer, s.poll_interval, shutdown.clone()));
     let m = tokio::spawn(monitor.run(s.balance_check_interval, shutdown.clone()));
+    let d = match signer {
+        Some(signer) => tokio::spawn(
+            Dispatcher {
+                pool: pool.clone(),
+                client: http_client(s.webhook_allow_insecure)?,
+                signer: Arc::new(signer),
+                allow_insecure: s.webhook_allow_insecure,
+            }
+            .run(s.poll_interval, shutdown.clone()),
+        ),
+        None => tokio::spawn(async {}),
+    };
     info!(sponsor = %sponsor.address(), "relay-worker running");
 
     shutdown_signal().await;
     info!("shutdown requested, finishing in-flight work");
     shutdown.cancel();
     if tokio::time::timeout(s.shutdown_grace, async {
-        let _ = tokio::join!(w, m);
+        let _ = tokio::join!(w, m, d);
     })
     .await
     .is_err()

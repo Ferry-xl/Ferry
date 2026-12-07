@@ -1,0 +1,271 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, tenant_id, inner_hash, outer_hash, kind, end_user, status, inner_xdr,\n                  outer_xdr, outer_fee, max_fee, inner_max_time, fee_charged, ledger,\n                  result_code, op_codes, attempts, last_error, last_submit_at,\n                  created_at, updated_at\n           FROM transactions\n           WHERE ($1::uuid IS NULL OR tenant_id = $1)\n             AND ($2::text IS NULL OR status = $2)\n             AND ($3::uuid IS NULL OR id < $3)\n           ORDER BY id DESC LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "inner_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "inner_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "outer_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "outer_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "end_user",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "end_user"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "inner_xdr",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "inner_xdr"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "outer_xdr",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "outer_xdr"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "outer_fee",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "outer_fee"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "max_fee",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "max_fee"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "inner_max_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "inner_max_time"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "fee_charged",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "fee_charged"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "ledger",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "ledger"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "result_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "result_code"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "op_codes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "op_codes"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "last_error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "last_error"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "last_submit_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "last_submit_at"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "transactions",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "139caddea75357424327dd9950cc6623e4b9f88007f5f3105ba0855b9f0db37f"
+}

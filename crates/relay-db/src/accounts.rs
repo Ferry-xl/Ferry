@@ -147,3 +147,25 @@ pub async fn attach_transaction(
     .fetch_one(pool)
     .await
 }
+
+#[derive(Debug, Clone)]
+pub struct ChannelRow {
+    pub public_key: String,
+    pub lease_id: Option<Uuid>,
+    pub leased_until: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+}
+
+pub async fn list_channels(
+    pool: &PgPool,
+    candidates: &[String],
+) -> Result<Vec<ChannelRow>, sqlx::Error> {
+    sqlx::query_as!(
+        ChannelRow,
+        r#"SELECT public_key, lease_id, leased_until, created_at FROM channel_accounts
+           WHERE public_key = ANY($1) ORDER BY public_key"#,
+        candidates
+    )
+    .fetch_all(pool)
+    .await
+}

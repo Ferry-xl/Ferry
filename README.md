@@ -13,7 +13,7 @@ submits it, so end users never need XLM for fees.
 | b | Soroban transactions | done |
 | c | Sponsored account creation, channel accounts | done |
 | d | Tenant budgets, policy, rate limits | done |
-| e | Webhooks, admin API | next |
+| e | Webhooks, admin API | done |
 
 ## Layout
 
@@ -69,6 +69,8 @@ For OpenTelemetry traces: `docker compose --profile tracing up -d jaeger`, set
 | `RELAY_NETWORK_PASSPHRASE` | required | Checked against Horizon and RPC at startup |
 | `RELAY_SPONSOR_SECRET_NAME` | `RELAY_SPONSOR_SECRET` | Name of the secret holding the sponsor seed |
 | `RELAY_ADMIN_TOKEN_NAME` | `RELAY_ADMIN_TOKEN` | Name of the secret holding the admin bearer token |
+| `RELAY_WEBHOOK_KEY_NAME` | `RELAY_WEBHOOK_KEY` | Name of the secret (32+ bytes) webhook secrets are derived from; webhooks are off when unset |
+| `RELAY_WEBHOOK_ALLOW_INSECURE` | `false` | Allow http and private-network webhook URLs (local development only) |
 | `RELAY_BIND` | `127.0.0.1:8080` | Listen address |
 | `RELAY_INCLUSION_FEE` | `100` | Inclusion fee per operation (stroops) |
 | `RELAY_MAX_FEE` | `1000000` | Cap on the inclusion part of any fee bump (stroops) |
@@ -229,6 +231,62 @@ Limits:
 - Rate limits are kept in memory per process, so N API instances allow up to
   N times the rate. Budgets and the account cap are in Postgres and hold
   across instances.
+
+### Webhooks (phase e)
+
+A tenant registers one endpoint with `PUT /v1/webhook` and `{"url": "https://..."}`.
+The response includes `secret` (`whsec_...`). It is shown only then; setting
+the webhook again, even to the same URL, rotates it. `GET /v1/webhook` shows the
+current endpoint, `DELETE` removes it, and `POST /v1/webhook/test` queues a
+`webhook.test` event.
+
+Events: `transaction.succeeded` and `transaction.failed`, sent once a
+transaction is final, account creations included. They are written to an
+outbox in the same database transaction that finalizes the transaction, so
+none are lost or sent for a change that didn't commit. Body:
+
+```json
+{"id": "<event id>", "type": "transaction.succeeded", "created_at": "...",
+ "data": { ...same fields as GET /v1/transactions/{id}..., "account_request_id": "<for account creations>"}}
+```
+
+Headers: `Relay-Event-Id` (stable across retries; use it to ignore
+duplicates), `Relay-Event-Type`, and `Relay-Signature: t=<unix>,v1=<hex>`.
+`v1` is `HMAC-SHA256(secret, "<t>.<raw body>")`. Check it with a
+constant-time comparison and reject old `t` values.
+
+Delivery is at least once. Any 2xx response is success. Otherwise Relay retries
+after 10 s, 30 s, 1 min, 5 min, 15 min, 30 min, then 1, 3, 6 and 12 h (about a
+day in all), then marks the event failed. `GET /v1/webhook/deliveries` shows
+recent attempts and errors. Deliveries are made by the worker.
+
+Secrets are not stored: each is `HMAC(webhook key, webhook id)`, so changing
+`RELAY_WEBHOOK_KEY` rotates every tenant's secret at once.
+
+Because tenants choose the URLs, Relay only calls `https` URLs with a public
+host name. It refuses IP literals, `localhost` and names without a dot.
+Addresses are checked when each connection is made, so a host name that
+later resolves to a private, loopback, link-local or similar address (DNS
+rebinding) is refused too. Redirects are not followed.
+
+### Admin API (phase e)
+
+All take `Authorization: Bearer $RELAY_ADMIN_TOKEN`. Lists are newest first,
+take `limit` (1-100, default 50) and `before=<id>` for the next page.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /admin/v1/tenants` | Create a tenant; returns its first API key |
+| `GET /admin/v1/tenants`, `GET /admin/v1/tenants/{id}` | Tenants with status, sponsored accounts and today's fees |
+| `PATCH /admin/v1/tenants/{id}` | `{"name"?, "status": "active" \| "suspended"}`. Suspended keys get 403; open transactions still finish |
+| `GET`/`POST /admin/v1/tenants/{id}/keys` | List keys (prefix only) / add a key, shown once |
+| `DELETE /admin/v1/tenants/{id}/keys/{key_id}` | Revoke a key |
+| `GET`/`PATCH /admin/v1/tenants/{id}/policy` | Tenant policy (phase d) |
+| `GET /admin/v1/transactions` | All tenants; filter by `tenant_id`, `status` |
+| `GET /admin/v1/channels` | Channel accounts and their leases |
+
+Tenants can list their own transactions with `GET /v1/transactions`, which
+takes the same `status`, `before` and `limit` parameters.
 
 ### Retry behaviour
 

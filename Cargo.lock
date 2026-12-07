@@ -2421,13 +2421,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hex",
+ "hmac",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "relay-core",
  "relay-db",
  "relay-stellar",
+ "reqwest",
  "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "thiserror",
  "time",
  "tokio",
@@ -2436,6 +2441,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
