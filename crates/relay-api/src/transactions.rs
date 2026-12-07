@@ -2,7 +2,7 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 use relay_core::{
@@ -18,13 +18,18 @@ use relay_stellar::{
     xdr::TransactionEnvelope,
 };
 use relay_worker::relayer::{SubmitOutcome, unix_now};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tracing::{Instrument, info};
 use uuid::Uuid;
 
-use crate::{auth::TenantAuth, error::ApiError, state::AppState};
+use crate::{
+    auth::TenantAuth,
+    error::ApiError,
+    policy::{Policed, limit_error, policy_error},
+    state::AppState,
+};
 
 const IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const MAX_IDEMPOTENCY_KEY_LEN: usize = 200;
@@ -35,43 +40,43 @@ pub struct SubmitRequest {
     pub xdr: String,
 }
 
-#[derive(Serialize)]
-pub struct TransactionView {
-    pub id: Uuid,
-    pub status: String,
-    pub kind: String,
-    pub inner_hash: String,
-    pub outer_hash: String,
-    pub end_user: String,
-    pub fee_bump_fee: i64,
-    pub fee_charged: Option<i64>,
-    pub ledger: Option<i32>,
-    pub result_code: Option<String>,
-    pub op_codes: Vec<String>,
-    #[serde(with = "time::serde::rfc3339")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339")]
-    pub updated_at: OffsetDateTime,
+pub use relay_worker::views::TransactionView;
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    pub status: Option<String>,
+    /// Transaction ID from a previous page; returns older transactions.
+    pub before: Option<Uuid>,
+    pub limit: Option<i64>,
 }
 
-impl From<TransactionRow> for TransactionView {
-    fn from(r: TransactionRow) -> Self {
-        Self {
-            id: r.id,
-            status: r.status,
-            kind: r.kind,
-            inner_hash: r.inner_hash,
-            outer_hash: r.outer_hash,
-            end_user: r.end_user,
-            fee_bump_fee: r.outer_fee,
-            fee_charged: r.fee_charged,
-            ledger: r.ledger,
-            result_code: r.result_code,
-            op_codes: r.op_codes,
-            created_at: r.created_at,
-            updated_at: r.updated_at,
-        }
+/// Rejects unknown status filters.
+pub(crate) fn status_filter(s: Option<&str>) -> Result<Option<&str>, ApiError> {
+    match s {
+        None => Ok(None),
+        Some(v) if txs::Status::parse(v).is_some() => Ok(Some(v)),
+        Some(_) => Err(ApiError::unprocessable(
+            "invalid_status",
+            "status must be submitting, pending, success or failed",
+        )),
     }
+}
+
+/// `GET /v1/transactions`: the tenant's transactions, newest first.
+pub async fn list(
+    TenantAuth(tenant): TenantAuth,
+    State(st): State<AppState>,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<Vec<TransactionView>>, ApiError> {
+    let rows = txs::list(
+        &st.pool,
+        Some(tenant),
+        status_filter(q.status.as_deref())?,
+        q.before,
+        crate::webhooks::page_limit(q.limit)?,
+    )
+    .await?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
 pub async fn get(
@@ -86,7 +91,7 @@ pub async fn get(
 }
 
 pub async fn submit(
-    TenantAuth(tenant): TenantAuth,
+    Policed { tenant, policy }: Policed,
     State(st): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<SubmitRequest>,
@@ -107,16 +112,8 @@ pub async fn submit(
     async move {
         verify_signatures(&st, &v).await?;
 
-        let fee =
-            checked_fee(&v, st.relayer.inclusion_fee, st.fee_limits).map_err(|e| match e {
-                FeeBumpError::FeeTooHigh { .. } => {
-                    ApiError::unprocessable("fee_too_high", e.to_string())
-                }
-                FeeBumpError::ResourceFeeTooHigh { .. } => {
-                    ApiError::unprocessable("resource_fee_too_high", e.to_string())
-                }
-                other => ApiError::internal(other),
-            })?;
+        let fee = checked_fee(&v, st.relayer.inclusion_fee, st.fee_limits).map_err(fee_error)?;
+        policy.check(&v, fee).map_err(|e| policy_error(&e))?;
         let signed = build_fee_bump(&v, &st.relayer.sponsor, &st.relayer.validation.network, fee)
             .map_err(ApiError::internal)?;
         let outer_xdr = encode_envelope(&signed.envelope).map_err(ApiError::internal)?;
@@ -141,10 +138,13 @@ pub async fn submit(
             inner_xdr,
             outer_xdr,
             outer_fee: fee,
-            max_fee: st.fee_limits.max_outer_fee(&v),
+            max_fee: policy.max_outer_fee(st.fee_limits.max_outer_fee(&v)),
             inner_max_time: max_time,
         };
         let id = match txs::insert(&st.pool, &new, idem.as_ref()).await? {
+            o @ (InsertOutcome::OverBudget | InsertOutcome::AccountLimitReached) => {
+                return Err(limit_error(&o).unwrap_or_else(|| ApiError::internal("limit")));
+            }
             InsertOutcome::Created(id) => id,
             InsertOutcome::Replay(id) => return current(&st, tenant, id, StatusCode::OK).await,
             InsertOutcome::KeyReused => return Err(key_reused()),
@@ -161,28 +161,56 @@ pub async fn submit(
             }
         };
 
-        let row = txs::get(&st.pool, tenant, id)
-            .await?
-            .ok_or_else(|| ApiError::internal("row vanished"))?;
-        let outcome = st.relayer.submit(&row).await?;
-        info!(tx_id = %id, fee, ?outcome, "submitted");
-        let row = txs::get(&st.pool, tenant, id)
-            .await?
-            .ok_or_else(|| ApiError::internal("row vanished"))?;
-        match outcome {
-            SubmitOutcome::Pending | SubmitOutcome::Queued => {
-                Ok((StatusCode::ACCEPTED, Json(row.into())))
-            }
-            SubmitOutcome::Failed { code, op_codes } => {
-                let mut e = ApiError::unprocessable(code, "the network rejected the transaction")
-                    .with_tx(id);
-                e.op_codes = op_codes;
-                Err(e)
-            }
-        }
+        let row = send_new(&st, tenant, id).await?;
+        info!(tx_id = %id, fee, "submitted");
+        Ok((StatusCode::ACCEPTED, Json(row.into())))
     }
     .instrument(span)
     .await
+}
+
+/// Maps fee limit violations to API errors.
+pub(crate) fn fee_error(e: FeeBumpError) -> ApiError {
+    match e {
+        FeeBumpError::FeeTooHigh { .. } => ApiError::unprocessable("fee_too_high", e.to_string()),
+        FeeBumpError::ResourceFeeTooHigh { .. } => {
+            ApiError::unprocessable("resource_fee_too_high", e.to_string())
+        }
+        other => ApiError::internal(other),
+    }
+}
+
+/// Makes the first submission of a newly inserted transaction. Returns the
+/// updated row, or the network's rejection as an error carrying its ID.
+pub(crate) async fn send_new(
+    st: &AppState,
+    tenant: Uuid,
+    id: Uuid,
+) -> Result<TransactionRow, ApiError> {
+    let row = txs::get(&st.pool, tenant, id)
+        .await?
+        .ok_or_else(|| ApiError::internal("row vanished"))?;
+    let outcome = st.relayer.submit(&row).await?;
+    info!(tx_id = %id, ?outcome, "first submission");
+    match outcome {
+        SubmitOutcome::Pending | SubmitOutcome::Queued => txs::get(&st.pool, tenant, id)
+            .await?
+            .ok_or_else(|| ApiError::internal("row vanished")),
+        SubmitOutcome::Failed { code, op_codes } => {
+            let mut e =
+                ApiError::unprocessable(code, "the network rejected the transaction").with_tx(id);
+            e.op_codes = op_codes;
+            Err(e)
+        }
+    }
+}
+
+pub(crate) fn upstream(e: impl std::fmt::Display) -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "upstream_unavailable",
+        e.to_string(),
+    )
 }
 
 /// Checks that some signature is valid for our network. Tries the source and
@@ -196,13 +224,7 @@ async fn verify_signatures(st: &AppState, v: &ValidatedTx) -> Result<(), ApiErro
         .horizon
         .account(&encode_g(&v.source))
         .await
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "upstream_unavailable",
-                e.to_string(),
-            )
-        })?
+        .map_err(upstream)?
         .ok_or_else(|| {
             ApiError::unprocessable(
                 "source_account_missing",

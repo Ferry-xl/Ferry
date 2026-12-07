@@ -1,4 +1,5 @@
-//! Sponsor balance monitoring.
+//! Sponsor balance monitoring. The threshold applies to the balance above the
+//! sponsor's minimum, which grows by the base reserve for every entry it sponsors.
 
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ pub struct BalanceMonitor {
 }
 
 impl BalanceMonitor {
-    /// Checks once and stores the result. Returns the balance in stroops.
+    /// Checks once and stores the result. Returns the available balance in stroops.
     pub async fn check(&self) -> anyhow::Result<i64> {
         let acct = self
             .horizon
@@ -26,18 +27,22 @@ impl BalanceMonitor {
         let balance = acct
             .native_stroops()
             .ok_or_else(|| anyhow::anyhow!("sponsor has no native balance"))?;
-        let low = balance < self.threshold_stroops;
+        let base_reserve = self.horizon.base_reserve().await?;
+        let available = balance.saturating_sub(acct.min_balance_stroops(base_reserve));
+        let low = available < self.threshold_stroops;
         if low {
             warn!(
                 alert = "sponsor_low_balance",
                 account = %self.account,
                 balance_stroops = balance,
+                available_stroops = available,
+                num_sponsoring = acct.num_sponsoring,
                 threshold_stroops = self.threshold_stroops,
                 "sponsor balance below threshold"
             );
         }
-        sponsor::upsert(&self.pool, &self.account, balance, low).await?;
-        Ok(balance)
+        sponsor::upsert(&self.pool, &self.account, balance, available, low).await?;
+        Ok(available)
     }
 
     pub async fn run(self, interval: Duration, shutdown: CancellationToken) {

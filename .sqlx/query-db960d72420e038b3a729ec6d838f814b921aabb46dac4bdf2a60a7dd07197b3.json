@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenant_usage u SET fee_stroops = u.fee_stroops + ($2 - t.outer_fee)\n           FROM transactions t, tenant_policies p\n           WHERE t.id = $1 AND t.status IN ('submitting', 'pending')\n             AND u.tenant_id = t.tenant_id AND u.day = t.budget_day\n             AND p.tenant_id = t.tenant_id\n             AND (p.daily_fee_budget_stroops IS NULL\n                  OR u.fee_stroops + ($2 - t.outer_fee) <= p.daily_fee_budget_stroops)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "db960d72420e038b3a729ec6d838f814b921aabb46dac4bdf2a60a7dd07197b3"
+}

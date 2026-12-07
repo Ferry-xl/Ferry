@@ -96,7 +96,14 @@ pub enum InsertOutcome {
     Duplicate {
         existing: Option<Uuid>,
     },
+    /// The fee would exceed the tenant's daily budget.
+    OverBudget,
+    /// An account creation beyond the tenant's sponsored account cap.
+    AccountLimitReached,
 }
+
+/// `transactions.kind` of a sponsored account creation.
+pub const KIND_CREATE_ACCOUNT: &str = "create_account";
 
 /// Inserts a transaction and its idempotency key atomically.
 pub async fn insert(
@@ -154,6 +161,47 @@ pub async fn insert(
         .fetch_optional(&mut *db)
         .await?;
         return Ok(InsertOutcome::Duplicate { existing });
+    }
+
+    // Hold the fee in today's budget; finalize settles it to fee_charged.
+    let reserved = sqlx::query_scalar!(
+        r#"INSERT INTO tenant_usage (tenant_id, day, fee_stroops, tx_count)
+           SELECT p.tenant_id, (now() AT TIME ZONE 'utc')::date, $2, 1
+           FROM tenant_policies p
+           WHERE p.tenant_id = $1
+             AND (p.daily_fee_budget_stroops IS NULL OR $2 <= p.daily_fee_budget_stroops)
+           ON CONFLICT (tenant_id, day) DO UPDATE
+           SET fee_stroops = tenant_usage.fee_stroops + EXCLUDED.fee_stroops,
+               tx_count = tenant_usage.tx_count + 1
+           WHERE tenant_usage.fee_stroops + EXCLUDED.fee_stroops <= COALESCE(
+               (SELECT daily_fee_budget_stroops FROM tenant_policies WHERE tenant_id = $1),
+               9223372036854775807)
+           RETURNING fee_stroops"#,
+        new.tenant_id,
+        new.outer_fee
+    )
+    .fetch_optional(&mut *db)
+    .await?;
+    if reserved.is_none() {
+        db.rollback().await?;
+        return Ok(InsertOutcome::OverBudget);
+    }
+
+    if new.kind == KIND_CREATE_ACCOUNT {
+        let counted = sqlx::query!(
+            r#"UPDATE tenants t SET sponsored_accounts = t.sponsored_accounts + 1
+               FROM tenant_policies p
+               WHERE t.id = $1 AND p.tenant_id = t.id
+                 AND (p.max_sponsored_accounts IS NULL
+                      OR t.sponsored_accounts < p.max_sponsored_accounts)"#,
+            new.tenant_id
+        )
+        .execute(&mut *db)
+        .await?;
+        if counted.rows_affected() == 0 {
+            db.rollback().await?;
+            return Ok(InsertOutcome::AccountLimitReached);
+        }
     }
 
     if let Some(i) = idem {
@@ -259,14 +307,34 @@ pub async fn reschedule(pool: &PgPool, id: Uuid, in_secs: f64) -> Result<(), sql
     Ok(())
 }
 
-/// Replaces the outer envelope after a re-bump with a higher fee.
+/// Replaces the outer envelope after a re-bump with a higher fee, holding the
+/// extra fee in the budget day of the transaction. Returns false, changing
+/// nothing, if that would exceed the tenant's daily budget.
 pub async fn replace_outer(
     pool: &PgPool,
     id: Uuid,
     outer_hash: &str,
     outer_xdr: &str,
     outer_fee: i64,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
+    let mut db = pool.begin().await?;
+    let reserved = sqlx::query!(
+        r#"UPDATE tenant_usage u SET fee_stroops = u.fee_stroops + ($2 - t.outer_fee)
+           FROM transactions t, tenant_policies p
+           WHERE t.id = $1 AND t.status IN ('submitting', 'pending')
+             AND u.tenant_id = t.tenant_id AND u.day = t.budget_day
+             AND p.tenant_id = t.tenant_id
+             AND (p.daily_fee_budget_stroops IS NULL
+                  OR u.fee_stroops + ($2 - t.outer_fee) <= p.daily_fee_budget_stroops)"#,
+        id,
+        outer_fee
+    )
+    .execute(&mut *db)
+    .await?;
+    if reserved.rows_affected() == 0 {
+        db.rollback().await?;
+        return Ok(false);
+    }
     sqlx::query!(
         r#"UPDATE transactions
            SET outer_hash = $2, outer_xdr = $3, outer_fee = $4, status = 'submitting',
@@ -277,9 +345,10 @@ pub async fn replace_outer(
         outer_xdr,
         outer_fee
     )
-    .execute(pool)
+    .execute(&mut *db)
     .await?;
-    Ok(())
+    db.commit().await?;
+    Ok(true)
 }
 
 #[derive(Debug, Clone)]
@@ -292,8 +361,11 @@ pub struct FinalResult<'a> {
     pub last_error: Option<&'a str>,
 }
 
-/// Moves an open transaction to a final state. Returns false if it was already final.
+/// Moves an open transaction to a final state. Returns false if it was already
+/// final. Frees the channel of an account creation carried by it: once final,
+/// the channel's sequence number is settled on-chain.
 pub async fn finalize(pool: &PgPool, id: Uuid, r: &FinalResult<'_>) -> Result<bool, sqlx::Error> {
+    let mut db = pool.begin().await?;
     let done = sqlx::query!(
         r#"UPDATE transactions
            SET status = $2, result_code = $3, op_codes = $4, fee_charged = $5, ledger = $6,
@@ -307,9 +379,59 @@ pub async fn finalize(pool: &PgPool, id: Uuid, r: &FinalResult<'_>) -> Result<bo
         r.ledger,
         r.last_error
     )
-    .execute(pool)
+    .execute(&mut *db)
     .await?;
-    Ok(done.rows_affected() == 1)
+    if done.rows_affected() == 0 {
+        db.rollback().await?;
+        return Ok(false);
+    }
+    // Settle the budget: the held outer fee becomes the fee actually charged.
+    sqlx::query!(
+        r#"UPDATE tenant_usage u SET fee_stroops = u.fee_stroops - t.outer_fee + COALESCE($2::bigint, 0)
+           FROM transactions t
+           WHERE t.id = $1 AND u.tenant_id = t.tenant_id AND u.day = t.budget_day"#,
+        id,
+        r.fee_charged
+    )
+    .execute(&mut *db)
+    .await?;
+    // A failed account creation created nothing: give the slot back.
+    if r.status == Status::Failed {
+        sqlx::query!(
+            r#"UPDATE tenants SET sponsored_accounts = sponsored_accounts - 1
+               FROM transactions t
+               WHERE t.id = $1 AND t.kind = 'create_account' AND tenants.id = t.tenant_id"#,
+            id
+        )
+        .execute(&mut *db)
+        .await?;
+    }
+    // Outbox: the event commits with the state change, or not at all.
+    sqlx::query!(
+        r#"INSERT INTO webhook_deliveries (id, tenant_id, event, transaction_id)
+           SELECT $2, t.tenant_id, $3, t.id
+           FROM transactions t JOIN webhooks w ON w.tenant_id = t.tenant_id
+           WHERE t.id = $1"#,
+        id,
+        Uuid::now_v7(),
+        if r.status == Status::Success {
+            crate::webhooks::EVENT_SUCCEEDED
+        } else {
+            crate::webhooks::EVENT_FAILED
+        }
+    )
+    .execute(&mut *db)
+    .await?;
+    sqlx::query!(
+        r#"UPDATE channel_accounts c SET lease_id = NULL, leased_until = NULL
+           FROM account_requests a
+           WHERE a.transaction_id = $1 AND c.lease_id = a.id"#,
+        id
+    )
+    .execute(&mut *db)
+    .await?;
+    db.commit().await?;
+    Ok(true)
 }
 
 /// Count of open transactions, for shutdown and metrics.
@@ -335,4 +457,48 @@ pub async fn find_idempotent(
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| (r.request_hash, r.transaction_id)))
+}
+
+/// Transactions newest first. `before` is an ID cursor from a previous page
+/// (IDs are time-ordered UUIDv7).
+pub async fn list(
+    pool: &PgPool,
+    tenant_id: Option<Uuid>,
+    status: Option<&str>,
+    before: Option<Uuid>,
+    limit: i64,
+) -> Result<Vec<TransactionRow>, sqlx::Error> {
+    sqlx::query_as!(
+        TransactionRow,
+        r#"SELECT id, tenant_id, inner_hash, outer_hash, kind, end_user, status, inner_xdr,
+                  outer_xdr, outer_fee, max_fee, inner_max_time, fee_charged, ledger,
+                  result_code, op_codes, attempts, last_error, last_submit_at,
+                  created_at, updated_at
+           FROM transactions
+           WHERE ($1::uuid IS NULL OR tenant_id = $1)
+             AND ($2::text IS NULL OR status = $2)
+             AND ($3::uuid IS NULL OR id < $3)
+           ORDER BY id DESC LIMIT $4"#,
+        tenant_id,
+        status,
+        before,
+        limit
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// A transaction by ID, any tenant (admin and webhooks).
+pub async fn get_any(pool: &PgPool, id: Uuid) -> Result<Option<TransactionRow>, sqlx::Error> {
+    sqlx::query_as!(
+        TransactionRow,
+        r#"SELECT id, tenant_id, inner_hash, outer_hash, kind, end_user, status, inner_xdr,
+                  outer_xdr, outer_fee, max_fee, inner_max_time, fee_charged, ledger,
+                  result_code, op_codes, attempts, last_error, last_submit_at,
+                  created_at, updated_at
+           FROM transactions WHERE id = $1"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
 }

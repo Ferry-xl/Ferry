@@ -29,8 +29,10 @@ sha2.workspace = true
 hex.workspace = true
 rand.workspace = true
 secrecy.workspace = true
+governor.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 relay-testkit.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true

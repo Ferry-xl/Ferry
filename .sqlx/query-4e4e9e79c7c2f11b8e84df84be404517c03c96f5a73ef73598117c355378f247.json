@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT daily_fee_budget_stroops, max_fee_per_tx_stroops, max_sponsored_accounts,\n                  allow_soroban, allowed_operations, allowed_contracts, rate_per_sec, rate_burst,\n                  updated_at\n           FROM tenant_policies WHERE tenant_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "daily_fee_budget_stroops",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "daily_fee_budget_stroops"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "max_fee_per_tx_stroops",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "max_fee_per_tx_stroops"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "max_sponsored_accounts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "max_sponsored_accounts"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "allow_soroban",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "allow_soroban"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "allowed_operations",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "allowed_operations"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "allowed_contracts",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "allowed_contracts"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "rate_per_sec",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "rate_per_sec"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "rate_burst",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "rate_burst"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4e4e9e79c7c2f11b8e84df84be404517c03c96f5a73ef73598117c355378f247"
+}

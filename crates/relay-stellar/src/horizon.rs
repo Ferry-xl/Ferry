@@ -78,6 +78,15 @@ pub struct AccountRecord {
     pub sequence: i64,
     pub balances: Vec<Balance>,
     pub signers: Vec<Signer>,
+    #[serde(default)]
+    pub subentry_count: u32,
+    #[serde(default)]
+    pub num_sponsoring: u32,
+    #[serde(default)]
+    pub num_sponsored: u32,
+    /// Account that sponsors this account's base reserve, if any.
+    #[serde(default)]
+    pub sponsor: Option<String>,
 }
 
 impl AccountRecord {
@@ -87,6 +96,13 @@ impl AccountRecord {
             .iter()
             .find(|b| b.asset_type == "native")
             .and_then(|b| parse_amount(&b.balance))
+    }
+
+    /// Minimum native balance: `(2 + subentries + sponsoring - sponsored) * base_reserve`.
+    pub fn min_balance_stroops(&self, base_reserve: i64) -> i64 {
+        let units = 2 + i64::from(self.subentry_count) + i64::from(self.num_sponsoring)
+            - i64::from(self.num_sponsored);
+        units.max(0).saturating_mul(base_reserve)
     }
 }
 
@@ -100,6 +116,22 @@ pub struct Root {
 pub struct FeeStats {
     #[serde(deserialize_with = "de_i64_string")]
     pub last_ledger_base_fee: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LedgerPage {
+    #[serde(rename = "_embedded")]
+    embedded: LedgerRecords,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LedgerRecords {
+    records: Vec<LedgerRecord>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LedgerRecord {
+    base_reserve_in_stroops: i64,
 }
 
 impl HorizonClient {
@@ -124,6 +156,21 @@ impl HorizonClient {
 
     pub async fn fee_stats(&self) -> Result<FeeStats, HorizonError> {
         self.get_json(&format!("{}/fee_stats", self.base)).await
+    }
+
+    /// Base reserve of the latest ledger, in stroops.
+    pub async fn base_reserve(&self) -> Result<i64, HorizonError> {
+        let page: LedgerPage = self
+            .get_json(&format!("{}/ledgers?order=desc&limit=1", self.base))
+            .await?;
+        page.embedded
+            .records
+            .first()
+            .map(|r| r.base_reserve_in_stroops)
+            .ok_or(HorizonError::Status {
+                status: 404,
+                detail: "no ledgers".into(),
+            })
     }
 
     /// Submits without waiting for ledger close.

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenants SET sponsored_accounts = sponsored_accounts - 1\n               FROM transactions t\n               WHERE t.id = $1 AND t.kind = 'create_account' AND tenants.id = t.tenant_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c75377b8a8f4e2d43210038637915038d90341e78f79f001962ac763e9a835a"
+}

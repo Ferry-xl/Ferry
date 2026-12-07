@@ -1,9 +1,12 @@
 //! Submission logic shared by the API and the background worker.
 
+pub mod channels;
 pub mod config;
 pub mod monitor;
 pub mod relayer;
 pub mod telemetry;
+pub mod views;
+pub mod webhooks;
 pub mod worker;
 
 /// Resolves on Ctrl-C or SIGTERM.
