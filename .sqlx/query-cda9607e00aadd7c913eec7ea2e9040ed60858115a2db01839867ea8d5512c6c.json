@@ -1,0 +1,125 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, tenant_id, account, channel, tx_hash, tx_xdr, max_time, transaction_id, created_at\n           FROM account_requests WHERE id = $1 AND tenant_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "channel",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "channel"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "tx_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "tx_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "tx_xdr",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "tx_xdr"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "max_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "max_time"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "transaction_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "transaction_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "account_requests",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "cda9607e00aadd7c913eec7ea2e9040ed60858115a2db01839867ea8d5512c6c"
+}

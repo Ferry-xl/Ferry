@@ -1,5 +1,6 @@
 //! HTTP API for Relay.
 
+pub mod accounts;
 pub mod admin;
 pub mod auth;
 pub mod error;
@@ -25,6 +26,9 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health::health))
         .route("/v1/transactions", post(transactions::submit))
         .route("/v1/transactions/{id}", get(transactions::get))
+        .route("/v1/accounts", post(accounts::prepare))
+        .route("/v1/accounts/{id}", get(accounts::get))
+        .route("/v1/accounts/{id}/submit", post(accounts::submit))
         .route("/admin/v1/tenants", post(admin::create_tenant))
         .layer(RequestBodyLimitLayer::new(MAX_BODY))
         .layer(TimeoutLayer::with_status_code(

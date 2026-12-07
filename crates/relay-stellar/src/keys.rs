@@ -69,6 +69,19 @@ impl Keypair {
         Self { signing, public }
     }
 
+    /// Deterministic child key: `sha256(label || seed || index)`. Used for
+    /// channel accounts, so they need no secrets of their own.
+    pub fn derive(&self, label: &[u8], index: u32) -> Self {
+        use sha2::{Digest, Sha256};
+        let seed = Zeroizing::new(self.signing.to_bytes());
+        let mut h = Sha256::new();
+        h.update(label);
+        h.update(seed.as_slice());
+        h.update(index.to_be_bytes());
+        let child = Zeroizing::new(<[u8; 32]>::from(h.finalize()));
+        Self::from_raw(&child)
+    }
+
     pub fn public_key(&self) -> [u8; 32] {
         self.public
     }
@@ -84,5 +97,26 @@ impl Keypair {
             hint: SignatureHint(signature_hint(&self.public)),
             signature: Signature(BytesM::try_from(sig.to_vec()).map_err(|_| KeyError::Encoding)?),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derive_is_deterministic_and_distinct() {
+        let parent = Keypair::from_raw(&[7u8; 32]);
+        let a = parent.derive(b"relay/channel/v1", 0);
+        assert_eq!(
+            a.public_key(),
+            parent.derive(b"relay/channel/v1", 0).public_key()
+        );
+        assert_ne!(
+            a.public_key(),
+            parent.derive(b"relay/channel/v1", 1).public_key()
+        );
+        assert_ne!(a.public_key(), parent.derive(b"other", 0).public_key());
+        assert_ne!(a.public_key(), parent.public_key());
     }
 }

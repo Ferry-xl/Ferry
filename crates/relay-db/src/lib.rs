@@ -1,5 +1,6 @@
 //! Postgres persistence for Relay.
 
+pub mod accounts;
 pub mod sponsor;
 pub mod tenants;
 pub mod transactions;

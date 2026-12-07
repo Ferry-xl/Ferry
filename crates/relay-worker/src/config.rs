@@ -6,6 +6,10 @@ use anyhow::{Context, Result};
 use relay_core::validate::ValidationConfig;
 use relay_stellar::network::Network;
 
+/// Upper bound on channel accounts; each locks one account reserve (1 XLM at
+/// the current base reserve) on the sponsor.
+pub const MAX_CHANNELS: u32 = 1_000;
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub database_url: String,
@@ -24,6 +28,11 @@ pub struct Settings {
     /// Cap on the Soroban resource fee of any inner transaction, in stroops.
     pub max_resource_fee: i64,
     pub max_time_window_secs: u64,
+    /// Number of channel accounts; 0 disables account creation.
+    pub channel_count: u32,
+    /// How long a prepared account creation stays valid for the user to sign.
+    pub account_ttl_secs: u64,
+    /// Alert when the sponsor's balance above its reserves drops below this.
     pub low_balance_stroops: i64,
     pub poll_interval: Duration,
     pub balance_check_interval: Duration,
@@ -33,7 +42,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn from_env() -> Result<Self> {
-        Ok(Self {
+        let s = Self {
             database_url: req("DATABASE_URL")?,
             horizon_url: req("RELAY_HORIZON_URL")?,
             rpc_url: req("RELAY_RPC_URL")?,
@@ -48,11 +57,26 @@ impl Settings {
             max_fee: opt("RELAY_MAX_FEE", 1_000_000)?,
             max_resource_fee: opt("RELAY_MAX_RESOURCE_FEE", 50_000_000)?,
             max_time_window_secs: opt("RELAY_MAX_TIME_WINDOW_SECS", 300)?,
+            channel_count: opt("RELAY_CHANNEL_COUNT", 4)?,
+            account_ttl_secs: opt("RELAY_ACCOUNT_TTL_SECS", 120)?,
             low_balance_stroops: opt("RELAY_LOW_BALANCE_STROOPS", 1_000 * 10_000_000)?,
             poll_interval: Duration::from_millis(opt("RELAY_POLL_INTERVAL_MS", 1_000)?),
             balance_check_interval: Duration::from_secs(opt("RELAY_BALANCE_CHECK_SECS", 30)?),
             shutdown_grace: Duration::from_secs(opt("RELAY_SHUTDOWN_GRACE_SECS", 30)?),
-        })
+        };
+        anyhow::ensure!(
+            s.channel_count <= MAX_CHANNELS,
+            "RELAY_CHANNEL_COUNT must be at most {MAX_CHANNELS}"
+        );
+        anyhow::ensure!(
+            s.account_ttl_secs > 0 && s.account_ttl_secs <= s.max_time_window_secs,
+            "RELAY_ACCOUNT_TTL_SECS must be between 1 and RELAY_MAX_TIME_WINDOW_SECS"
+        );
+        anyhow::ensure!(
+            u32::try_from(s.inclusion_fee).is_ok(),
+            "RELAY_INCLUSION_FEE is out of range"
+        );
+        Ok(s)
     }
 
     pub fn fee_limits(&self) -> relay_core::feebump::FeeLimits {

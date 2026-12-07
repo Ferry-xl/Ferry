@@ -107,16 +107,7 @@ pub async fn submit(
     async move {
         verify_signatures(&st, &v).await?;
 
-        let fee =
-            checked_fee(&v, st.relayer.inclusion_fee, st.fee_limits).map_err(|e| match e {
-                FeeBumpError::FeeTooHigh { .. } => {
-                    ApiError::unprocessable("fee_too_high", e.to_string())
-                }
-                FeeBumpError::ResourceFeeTooHigh { .. } => {
-                    ApiError::unprocessable("resource_fee_too_high", e.to_string())
-                }
-                other => ApiError::internal(other),
-            })?;
+        let fee = checked_fee(&v, st.relayer.inclusion_fee, st.fee_limits).map_err(fee_error)?;
         let signed = build_fee_bump(&v, &st.relayer.sponsor, &st.relayer.validation.network, fee)
             .map_err(ApiError::internal)?;
         let outer_xdr = encode_envelope(&signed.envelope).map_err(ApiError::internal)?;
@@ -161,28 +152,56 @@ pub async fn submit(
             }
         };
 
-        let row = txs::get(&st.pool, tenant, id)
-            .await?
-            .ok_or_else(|| ApiError::internal("row vanished"))?;
-        let outcome = st.relayer.submit(&row).await?;
-        info!(tx_id = %id, fee, ?outcome, "submitted");
-        let row = txs::get(&st.pool, tenant, id)
-            .await?
-            .ok_or_else(|| ApiError::internal("row vanished"))?;
-        match outcome {
-            SubmitOutcome::Pending | SubmitOutcome::Queued => {
-                Ok((StatusCode::ACCEPTED, Json(row.into())))
-            }
-            SubmitOutcome::Failed { code, op_codes } => {
-                let mut e = ApiError::unprocessable(code, "the network rejected the transaction")
-                    .with_tx(id);
-                e.op_codes = op_codes;
-                Err(e)
-            }
-        }
+        let row = send_new(&st, tenant, id).await?;
+        info!(tx_id = %id, fee, "submitted");
+        Ok((StatusCode::ACCEPTED, Json(row.into())))
     }
     .instrument(span)
     .await
+}
+
+/// Maps fee limit violations to API errors.
+pub(crate) fn fee_error(e: FeeBumpError) -> ApiError {
+    match e {
+        FeeBumpError::FeeTooHigh { .. } => ApiError::unprocessable("fee_too_high", e.to_string()),
+        FeeBumpError::ResourceFeeTooHigh { .. } => {
+            ApiError::unprocessable("resource_fee_too_high", e.to_string())
+        }
+        other => ApiError::internal(other),
+    }
+}
+
+/// Makes the first submission of a newly inserted transaction. Returns the
+/// updated row, or the network's rejection as an error carrying its ID.
+pub(crate) async fn send_new(
+    st: &AppState,
+    tenant: Uuid,
+    id: Uuid,
+) -> Result<TransactionRow, ApiError> {
+    let row = txs::get(&st.pool, tenant, id)
+        .await?
+        .ok_or_else(|| ApiError::internal("row vanished"))?;
+    let outcome = st.relayer.submit(&row).await?;
+    info!(tx_id = %id, ?outcome, "first submission");
+    match outcome {
+        SubmitOutcome::Pending | SubmitOutcome::Queued => txs::get(&st.pool, tenant, id)
+            .await?
+            .ok_or_else(|| ApiError::internal("row vanished")),
+        SubmitOutcome::Failed { code, op_codes } => {
+            let mut e =
+                ApiError::unprocessable(code, "the network rejected the transaction").with_tx(id);
+            e.op_codes = op_codes;
+            Err(e)
+        }
+    }
+}
+
+pub(crate) fn upstream(e: impl std::fmt::Display) -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "upstream_unavailable",
+        e.to_string(),
+    )
 }
 
 /// Checks that some signature is valid for our network. Tries the source and
@@ -196,13 +215,7 @@ async fn verify_signatures(st: &AppState, v: &ValidatedTx) -> Result<(), ApiErro
         .horizon
         .account(&encode_g(&v.source))
         .await
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "upstream_unavailable",
-                e.to_string(),
-            )
-        })?
+        .map_err(upstream)?
         .ok_or_else(|| {
             ApiError::unprocessable(
                 "source_account_missing",

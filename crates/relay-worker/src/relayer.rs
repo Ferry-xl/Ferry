@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use relay_core::{
     feebump::{build_fee_bump, required_fee},
-    validate::{ValidationConfig, validate},
+    validate::{ValidationConfig, validate, validate_internal},
 };
 use relay_db::{
     PgPool,
@@ -73,6 +73,9 @@ struct Landed {
     fee_charged: Option<i64>,
     ledger: u32,
 }
+
+/// `transactions.kind` of a sponsored account creation (classic, Relay-built).
+pub const KIND_CREATE_ACCOUNT: &str = "create_account";
 
 fn is_soroban(row: &TransactionRow) -> bool {
     row.kind == "soroban"
@@ -211,7 +214,13 @@ impl Relayer {
     /// Rebuilds the fee bump with a higher fee after tx_insufficient_fee.
     async fn rebump(&self, row: &TransactionRow) -> Result<SubmitOutcome, relay_db::Error> {
         let now = unix_now();
-        let Ok(v) = validate(&row.inner_xdr, &self.validation, now) else {
+        // Account creations are built by Relay, with channel and sponsor sources.
+        let checked = if row.kind == KIND_CREATE_ACCOUNT {
+            validate_internal(&row.inner_xdr, &self.validation, now)
+        } else {
+            validate(&row.inner_xdr, &self.validation, now)
+        };
+        let Ok(v) = checked else {
             self.fail(
                 row,
                 "tx_too_late",

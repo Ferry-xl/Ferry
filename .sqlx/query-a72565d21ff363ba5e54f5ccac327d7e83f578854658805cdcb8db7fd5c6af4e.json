@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE account_requests SET transaction_id = $2 WHERE id = $1 AND transaction_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a72565d21ff363ba5e54f5ccac327d7e83f578854658805cdcb8db7fd5c6af4e"
+}

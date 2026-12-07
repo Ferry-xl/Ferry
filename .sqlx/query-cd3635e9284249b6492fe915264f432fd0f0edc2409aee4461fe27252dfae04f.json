@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_accounts SET lease_id = $2, leased_until = $3\n           WHERE public_key = (\n               SELECT public_key FROM channel_accounts\n               WHERE public_key = ANY($1) AND (leased_until IS NULL OR leased_until < now())\n               ORDER BY leased_until NULLS FIRST, public_key\n               LIMIT 1\n               FOR UPDATE SKIP LOCKED)\n           RETURNING public_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "public_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channel_accounts",
+            "name": "public_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cd3635e9284249b6492fe915264f432fd0f0edc2409aee4461fe27252dfae04f"
+}

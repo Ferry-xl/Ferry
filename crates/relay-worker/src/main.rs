@@ -2,6 +2,8 @@
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
+use relay_core::accounts::Channels;
+
 use anyhow::Context;
 use relay_stellar::{
     horizon::HorizonClient,
@@ -9,7 +11,8 @@ use relay_stellar::{
     rpc::RpcClient,
 };
 use relay_worker::{
-    config::Settings, monitor::BalanceMonitor, relayer::Relayer, shutdown_signal, telemetry, worker,
+    channels::Bootstrap, config::Settings, monitor::BalanceMonitor, relayer::Relayer,
+    shutdown_signal, telemetry, worker,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -26,11 +29,26 @@ async fn main() -> anyhow::Result<()> {
     let horizon = HorizonClient::new(&s.horizon_url, Duration::from_secs(10))?;
     let rpc = RpcClient::new(&s.rpc_url, Duration::from_secs(10))?;
 
+    let channels = Channels::derive(&sponsor, s.channel_count);
+    Bootstrap {
+        pool: &pool,
+        horizon: &horizon,
+        network: &s.network,
+        sponsor: &sponsor,
+        channels: &channels,
+        fee_per_op: u32::try_from(s.inclusion_fee)?,
+    }
+    .run()
+    .await
+    .context("channel accounts")?;
+    let mut forbidden: HashSet<[u8; 32]> = channels.public_keys().into_iter().collect();
+    forbidden.insert(sponsor.public_key());
+
     let relayer = Relayer {
         pool: pool.clone(),
         horizon: horizon.clone(),
         rpc,
-        validation: Arc::new(s.validation(HashSet::from([sponsor.public_key()]))),
+        validation: Arc::new(s.validation(forbidden)),
         sponsor: sponsor.clone(),
         inclusion_fee: s.inclusion_fee,
     };

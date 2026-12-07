@@ -137,6 +137,25 @@ pub fn validate(
     cfg: &ValidationConfig,
     now: u64,
 ) -> Result<ValidatedTx, ValidationError> {
+    validate_with(envelope_b64, cfg, now, true)
+}
+
+/// Like `validate`, for transactions Relay built itself (account creation),
+/// whose sources are channel and sponsor accounts by design.
+pub fn validate_internal(
+    envelope_b64: &str,
+    cfg: &ValidationConfig,
+    now: u64,
+) -> Result<ValidatedTx, ValidationError> {
+    validate_with(envelope_b64, cfg, now, false)
+}
+
+fn validate_with(
+    envelope_b64: &str,
+    cfg: &ValidationConfig,
+    now: u64,
+    check_sources: bool,
+) -> Result<ValidatedTx, ValidationError> {
     let env = into_v1(decode_envelope(envelope_b64)?)?;
     let tx = &env.tx;
 
@@ -148,12 +167,13 @@ pub fn validate(
     }
 
     let source = muxed_to_ed25519(&tx.source_account);
-    if cfg.forbidden_sources.contains(&source) {
+    let forbidden = |k: &[u8; 32]| check_sources && cfg.forbidden_sources.contains(k);
+    if forbidden(&source) {
         return Err(ValidationError::ForbiddenSource);
     }
     for op in tx.operations.iter() {
         if let Some(s) = &op.source_account
-            && cfg.forbidden_sources.contains(&muxed_to_ed25519(s))
+            && forbidden(&muxed_to_ed25519(s))
         {
             return Err(ValidationError::ForbiddenSource);
         }
@@ -203,10 +223,7 @@ pub fn validate(
     let mut host_function = None;
     for op in tx.operations.iter() {
         if let OperationBody::InvokeHostFunction(ihf) = &op.body {
-            if auth_signer_accounts(&ihf.auth)
-                .iter()
-                .any(|k| cfg.forbidden_sources.contains(k))
-            {
+            if auth_signer_accounts(&ihf.auth).iter().any(&forbidden) {
                 return Err(ValidationError::ForbiddenAuthAddress);
             }
             contract_id = invoked_contract(ihf);

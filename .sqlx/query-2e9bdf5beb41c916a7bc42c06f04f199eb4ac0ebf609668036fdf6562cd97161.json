@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_accounts c SET lease_id = NULL, leased_until = NULL\n           FROM account_requests a\n           WHERE a.transaction_id = $1 AND c.lease_id = a.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e9bdf5beb41c916a7bc42c06f04f199eb4ac0ebf609668036fdf6562cd97161"
+}

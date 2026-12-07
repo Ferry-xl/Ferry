@@ -4,13 +4,15 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use relay_api::{AppState, router};
+use relay_core::accounts::Channels;
 use relay_stellar::{
     horizon::HorizonClient,
     keys::{EnvSecretSource, Keypair, SecretSource},
     rpc::RpcClient,
 };
 use relay_worker::{
-    config::Settings, monitor::BalanceMonitor, relayer::Relayer, shutdown_signal, telemetry, worker,
+    channels::Bootstrap, config::Settings, monitor::BalanceMonitor, relayer::Relayer,
+    shutdown_signal, telemetry, worker,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -41,11 +43,28 @@ async fn main() -> anyhow::Result<()> {
         "horizon serves a different network than RELAY_NETWORK_PASSPHRASE"
     );
 
+    let channels = Arc::new(Channels::derive(&sponsor, s.channel_count));
+    if all_in_one {
+        Bootstrap {
+            pool: &pool,
+            horizon: &horizon,
+            network: &s.network,
+            sponsor: &sponsor,
+            channels: &channels,
+            fee_per_op: u32::try_from(s.inclusion_fee)?,
+        }
+        .run()
+        .await
+        .context("channel accounts")?;
+    }
+    let mut forbidden: HashSet<[u8; 32]> = channels.public_keys().into_iter().collect();
+    forbidden.insert(sponsor.public_key());
+
     let relayer = Relayer {
         pool: pool.clone(),
         horizon: horizon.clone(),
         rpc,
-        validation: Arc::new(s.validation(HashSet::from([sponsor.public_key()]))),
+        validation: Arc::new(s.validation(forbidden)),
         sponsor: sponsor.clone(),
         inclusion_fee: s.inclusion_fee,
     };
@@ -54,6 +73,8 @@ async fn main() -> anyhow::Result<()> {
         relayer: relayer.clone(),
         admin_token,
         fee_limits: s.fee_limits(),
+        channels,
+        account_ttl_secs: s.account_ttl_secs,
     };
 
     let shutdown = CancellationToken::new();

@@ -292,8 +292,11 @@ pub struct FinalResult<'a> {
     pub last_error: Option<&'a str>,
 }
 
-/// Moves an open transaction to a final state. Returns false if it was already final.
+/// Moves an open transaction to a final state. Returns false if it was already
+/// final. Frees the channel of an account creation carried by it: once final,
+/// the channel's sequence number is settled on-chain.
 pub async fn finalize(pool: &PgPool, id: Uuid, r: &FinalResult<'_>) -> Result<bool, sqlx::Error> {
+    let mut db = pool.begin().await?;
     let done = sqlx::query!(
         r#"UPDATE transactions
            SET status = $2, result_code = $3, op_codes = $4, fee_charged = $5, ledger = $6,
@@ -307,8 +310,17 @@ pub async fn finalize(pool: &PgPool, id: Uuid, r: &FinalResult<'_>) -> Result<bo
         r.ledger,
         r.last_error
     )
-    .execute(pool)
+    .execute(&mut *db)
     .await?;
+    sqlx::query!(
+        r#"UPDATE channel_accounts c SET lease_id = NULL, leased_until = NULL
+           FROM account_requests a
+           WHERE a.transaction_id = $1 AND c.lease_id = a.id"#,
+        id
+    )
+    .execute(&mut *db)
+    .await?;
+    db.commit().await?;
     Ok(done.rows_affected() == 1)
 }
 

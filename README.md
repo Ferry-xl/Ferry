@@ -11,8 +11,8 @@ submits it, so end users never need XLM for fees.
 | 0 | Workspace, hashing/signing verified against testnet, local stack | done |
 | a | Classic fee bump relay, status, idempotency, worker, health | done |
 | b | Soroban transactions | done |
-| c | Sponsored account creation, channel accounts | next |
-| d | Tenant budgets, policy, rate limits | |
+| c | Sponsored account creation, channel accounts | done |
+| d | Tenant budgets, policy, rate limits | next |
 | e | Webhooks, admin API | |
 
 ## Layout
@@ -74,7 +74,9 @@ For OpenTelemetry traces: `docker compose --profile tracing up -d jaeger`, set
 | `RELAY_MAX_FEE` | `1000000` | Cap on the inclusion part of any fee bump (stroops) |
 | `RELAY_MAX_RESOURCE_FEE` | `50000000` | Cap on a Soroban transaction's declared resource fee (stroops) |
 | `RELAY_MAX_TIME_WINDOW_SECS` | `300` | Max allowed `max_time - now` on inner transactions |
-| `RELAY_LOW_BALANCE_STROOPS` | 1,000 XLM | Sponsor balance alert threshold |
+| `RELAY_CHANNEL_COUNT` | `4` | Channel accounts for account creation (max 1,000); `0` disables it |
+| `RELAY_ACCOUNT_TTL_SECS` | `120` | How long a prepared account creation can be signed (at most `RELAY_MAX_TIME_WINDOW_SECS`) |
+| `RELAY_LOW_BALANCE_STROOPS` | 1,000 XLM | Alert threshold for the sponsor's balance above its reserves |
 | `RELAY_POLL_INTERVAL_MS` | `1000` | Worker poll interval |
 | `RELAY_BALANCE_CHECK_SECS` | `30` | Sponsor balance check interval |
 | `RELAY_SHUTDOWN_GRACE_SECS` | `30` | Max wait for in-flight work on shutdown |
@@ -83,7 +85,7 @@ Secrets are read through the `SecretSource` trait (`relay_stellar::keys`). The
 env implementation is the default; a KMS implementation can replace it without
 touching callers. Seeds are held in zeroizing types and never logged.
 
-## API (phase a)
+## API
 
 All tenant endpoints take `Authorization: Bearer rk_...`.
 
@@ -105,6 +107,9 @@ same body returns the original transaction (200); with a different body, 422.
 
 **Health**: `GET /health`. `sponsor_low_balance: true` and `status: "degraded"`
 when the sponsor is below threshold or its balance is unknown or stale.
+`sponsor.available_stroops` is the balance above the sponsor's minimum, which
+grows by one base reserve for every entry it sponsors. `channels` reports
+`configured`, `ready` and `leased`; fewer ready than configured is degraded.
 
 ### What the inner transaction must satisfy
 
@@ -134,6 +139,48 @@ network accepts this when the transaction is fee-bumped; the integration
 tests confirm it on protocol 30. `fee_charged` is the final fee after the
 network refunds unused resources. For example, 11,917 stroops were reserved
 and 7,042 charged, which matched the sponsor's balance change exactly.
+
+### Sponsored account creation (phase c)
+
+Relay creates accounts with a starting balance of 0 and the sponsor paying the
+base reserve (CAP-33), so new users need no XLM at all:
+
+```
+source: channel account (fee 0, fee-bumped by the sponsor)
+  BeginSponsoringFutureReserves(account)   source: sponsor
+  CreateAccount(account, 0)                source: sponsor
+  EndSponsoringFutureReserves              source: account
+```
+
+The last operation needs the new account's signature, so creation takes two
+calls:
+
+1. `POST /v1/accounts` with `{"account": "G..."}` returns `201` with `id`,
+   `xdr` (the unsigned transaction), `hash`, `network_passphrase` and
+   `expires_at`. `409 account_exists` if it already exists;
+   `503 no_channel_available` if every channel is busy.
+2. The user signs `xdr` (any wallet that signs a transaction envelope) and the
+   app sends `POST /v1/accounts/{id}/submit` with `{"xdr": "<signed>"}`. Relay
+   checks the transaction is unchanged (`transaction_mismatch`) and that the
+   new account signed it (`bad_signature_or_network`), adds the channel and
+   sponsor signatures, fee-bumps and submits it. Returns `202`; submitting
+   again returns the same transaction.
+
+`GET /v1/accounts/{id}` reports `status` (`prepared`, `expired`, then the
+transaction's status) and the carrying `transaction`. The sponsor pays the fee
+(400 stroops at the default rate) and locks 2 base reserves (1 XLM today) per
+account; that XLM stays on the sponsor and counts against `available_stroops`.
+
+**Channel accounts** provide sequence numbers for the transactions Relay
+builds, so concurrent creations never contend on the sponsor's sequence. They
+are derived from the sponsor seed (`sha256("relay/channel/v1" || seed || i)`),
+so there are no extra secrets. At startup the worker creates any missing ones
+with 0 XLM and sponsored reserves (1 XLM locked each). Each channel is leased
+to one request at a time, from prepare until its transaction is final, or
+until 60 s after `expires_at` if it is never submitted. Clients can never use
+a channel as a transaction, operation or auth source. Changing the sponsor
+seed changes the channels; the old ones keep their reserves locked until
+merged.
 
 ### Retry behaviour
 
