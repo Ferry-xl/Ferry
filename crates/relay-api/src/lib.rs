@@ -5,8 +5,10 @@ pub mod admin;
 pub mod auth;
 pub mod error;
 pub mod health;
+pub mod policy;
 pub mod state;
 pub mod transactions;
+pub mod usage;
 
 use std::time::Duration;
 
@@ -29,7 +31,12 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/accounts", post(accounts::prepare))
         .route("/v1/accounts/{id}", get(accounts::get))
         .route("/v1/accounts/{id}/submit", post(accounts::submit))
+        .route("/v1/usage", get(usage::usage))
         .route("/admin/v1/tenants", post(admin::create_tenant))
+        .route(
+            "/admin/v1/tenants/{id}/policy",
+            get(admin::get_policy).patch(admin::patch_policy),
+        )
         .layer(RequestBodyLimitLayer::new(MAX_BODY))
         .layer(TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,

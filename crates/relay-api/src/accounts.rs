@@ -34,6 +34,7 @@ use uuid::Uuid;
 use crate::{
     auth::TenantAuth,
     error::ApiError,
+    policy::{Policed, account_limit, limit_error, policy_error},
     state::AppState,
     transactions::{TransactionView, fee_error, send_new, upstream},
 };
@@ -82,12 +83,17 @@ fn disabled() -> ApiError {
 }
 
 pub async fn prepare(
-    TenantAuth(tenant): TenantAuth,
+    Policed { tenant, .. }: Policed,
     State(st): State<AppState>,
     Json(req): Json<CreateAccountRequest>,
 ) -> Result<(StatusCode, Json<AccountView>), ApiError> {
     if st.channels.is_empty() {
         return Err(disabled());
+    }
+    // Checked again atomically at submit; this avoids leasing a channel for nothing.
+    let (created, max) = relay_db::policy::account_quota(&st.pool, tenant).await?;
+    if max.is_some_and(|m| created >= m) {
+        return Err(account_limit());
     }
     let address = req.account.trim();
     let account = parse_account(address)
@@ -191,7 +197,7 @@ pub async fn get(
 }
 
 pub async fn submit(
-    TenantAuth(tenant): TenantAuth,
+    Policed { tenant, policy }: Policed,
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     Json(req): Json<SubmitAccountRequest>,
@@ -218,6 +224,7 @@ pub async fn submit(
         let v = validate_internal(&xdr, &st.relayer.validation, unix_now())
             .map_err(|e| ApiError::unprocessable(e.code(), e.to_string()))?;
         let fee = checked_fee(&v, st.relayer.inclusion_fee, st.fee_limits).map_err(fee_error)?;
+        policy.check_fee(fee).map_err(|e| policy_error(&e))?;
         let bump = build_fee_bump(&v, &st.relayer.sponsor, &st.relayer.validation.network, fee)
             .map_err(ApiError::internal)?;
         let new = NewTransaction {
@@ -229,7 +236,7 @@ pub async fn submit(
             inner_xdr: xdr,
             outer_xdr: encode_envelope(&bump.envelope).map_err(ApiError::internal)?,
             outer_fee: fee,
-            max_fee: st.fee_limits.max_outer_fee(&v),
+            max_fee: policy.max_outer_fee(st.fee_limits.max_outer_fee(&v)),
             inner_max_time: r.max_time,
         };
         let tx_id = match txs::insert(&st.pool, &new, None).await? {
@@ -241,7 +248,11 @@ pub async fn submit(
                 accounts::attach_transaction(&st.pool, id, tx_id).await?;
                 return view(&st, tenant, id, StatusCode::OK).await;
             }
-            other => return Err(ApiError::internal(format!("unexpected insert: {other:?}"))),
+            other => {
+                return Err(limit_error(&other).unwrap_or_else(|| {
+                    ApiError::internal(format!("unexpected insert: {other:?}"))
+                }));
+            }
         };
         accounts::attach_transaction(&st.pool, id, tx_id).await?;
         // A rejection is final for the transaction and frees the channel.

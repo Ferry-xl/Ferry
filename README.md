@@ -12,8 +12,8 @@ submits it, so end users never need XLM for fees.
 | a | Classic fee bump relay, status, idempotency, worker, health | done |
 | b | Soroban transactions | done |
 | c | Sponsored account creation, channel accounts | done |
-| d | Tenant budgets, policy, rate limits | next |
-| e | Webhooks, admin API | |
+| d | Tenant budgets, policy, rate limits | done |
+| e | Webhooks, admin API | next |
 
 ## Layout
 
@@ -182,6 +182,54 @@ a channel as a transaction, operation or auth source. Changing the sponsor
 seed changes the channels; the old ones keep their reserves locked until
 merged.
 
+### Tenant policy, budgets and rate limits (phase d)
+
+Every tenant has a policy, created with these defaults:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `daily_fee_budget_stroops` | 1,000,000,000 (100 XLM) | Fees per UTC day |
+| `max_fee_per_tx_stroops` | none | Cap on one fee bump's fee; also caps re-bumps |
+| `max_sponsored_accounts` | 100 | Accounts the sponsor may create for the tenant, ever |
+| `allow_soroban` | `true` | Allow Soroban transactions |
+| `allowed_operations` | any | Operation type names, e.g. `["Payment", "ChangeTrust"]` |
+| `allowed_contracts` | any | `C...` contracts a Soroban call may invoke at top level |
+| `rate_per_sec`, `rate_burst` | 10, 20 | Write requests per second, per API instance |
+
+`GET /admin/v1/tenants/{id}/policy` shows it; `PATCH` the same path changes
+it. Omitted fields are kept, `null` removes a limit or allow-list, and
+unknown fields, operation names or contract addresses are rejected
+(`invalid_policy`). Changes apply to the next request.
+
+| Check | Response |
+|---|---|
+| Operation, Soroban or contract not allowed | `403 operation_not_allowed` / `soroban_not_allowed` / `contract_not_allowed` |
+| Fee above `max_fee_per_tx_stroops` | `422 fee_over_tenant_limit` |
+| Daily budget would be exceeded | `429 budget_exceeded`, `Retry-After` until UTC midnight |
+| Sponsored account cap reached | `403 account_limit_reached` |
+| Rate limit | `429 rate_limited` with `Retry-After` |
+
+**Budget accounting.** When a transaction is recorded, its fee bump fee is
+held against today's budget in the same database transaction, so concurrent
+requests cannot overspend. When it becomes final, the held amount is replaced
+by `fee_charged` (0 if nothing was charged). A re-bump holds the extra fee
+first; if that would exceed the budget, the transaction fails with
+`budget_exceeded`. A failed account creation frees its slot under
+`max_sponsored_accounts`.
+
+`GET /v1/usage` (tenant key) shows today's `fee_stroops` (charged plus held),
+the budget, `transactions`, `sponsored_accounts` and the account cap.
+
+Limits:
+
+- The contract allow-list checks the contract a transaction invokes directly,
+  not the contracts that call goes on to invoke. It also rejects deployments
+  and Wasm uploads, which invoke no contract.
+- Rate limits apply to `POST` endpoints. Reads are not limited.
+- Rate limits are kept in memory per process, so N API instances allow up to
+  N times the rate. Budgets and the account cap are in Postgres and hold
+  across instances.
+
 ### Retry behaviour
 
 Classic transactions go through Horizon's `/transactions_async`, Soroban
@@ -195,6 +243,7 @@ open transactions until final:
 | `tx_insufficient_fee` | re-bump with double the fee, up to `RELAY_MAX_FEE` |
 | `tx_too_late`, `tx_bad_seq`, other inner rejections | fail, no fee charged |
 | outer-level rejection (`tx_no_account`, `tx_insufficient_balance`, ...) | fail and alert: sponsor problem |
+| re-bump would exceed the tenant's daily budget | fail as `budget_exceeded` |
 | not in a ledger 30 s after `max_time` | fail as `tx_too_late` |
 
 Before marking a resubmitted transaction failed for `tx_bad_seq`, the worker

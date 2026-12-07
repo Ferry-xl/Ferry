@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (now() AT TIME ZONE 'utc')::date AS \"day!\",\n                  COALESCE(u.fee_stroops, 0) AS \"fee_stroops!\",\n                  COALESCE(u.tx_count, 0) AS \"tx_count!\",\n                  t.sponsored_accounts\n           FROM tenants t\n           LEFT JOIN tenant_usage u\n             ON u.tenant_id = t.id AND u.day = (now() AT TIME ZONE 'utc')::date\n           WHERE t.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day!",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "fee_stroops!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "tx_count!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "sponsored_accounts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tenants",
+            "name": "sponsored_accounts"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "d55aeb8f351bc0fe648b043dba08a1c80ae54df7b6cc15d9622fdc8d97009a00"
+}

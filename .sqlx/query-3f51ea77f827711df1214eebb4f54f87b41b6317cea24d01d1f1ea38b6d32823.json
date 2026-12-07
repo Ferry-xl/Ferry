@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenants t SET sponsored_accounts = t.sponsored_accounts + 1\n               FROM tenant_policies p\n               WHERE t.id = $1 AND p.tenant_id = t.id\n                 AND (p.max_sponsored_accounts IS NULL\n                      OR t.sponsored_accounts < p.max_sponsored_accounts)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3f51ea77f827711df1214eebb4f54f87b41b6317cea24d01d1f1ea38b6d32823"
+}

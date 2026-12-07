@@ -74,6 +74,7 @@ impl Harness {
             },
             channels: channels.clone(),
             account_ttl_secs: 60,
+            rate_limits: Default::default(),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -146,6 +147,67 @@ impl Harness {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         panic!("transaction {id} did not finalise");
+    }
+
+    /// Creates another tenant; returns `(tenant_id, api_key)`.
+    pub async fn new_tenant(&self, name: &str) -> (String, String) {
+        let v: Value = self
+            .http
+            .post(format!("{}/admin/v1/tenants", self.base))
+            .bearer_auth(ADMIN)
+            .json(&json!({ "name": name }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        (
+            v["tenant_id"].as_str().unwrap().to_owned(),
+            v["api_key"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    /// `PATCH /admin/v1/tenants/{id}/policy`.
+    pub async fn patch_policy(&self, tenant: &str, patch: Value) -> (StatusCode, Value) {
+        let resp = self
+            .http
+            .patch(format!("{}/admin/v1/tenants/{tenant}/policy", self.base))
+            .bearer_auth(ADMIN)
+            .json(&patch)
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        )
+    }
+
+    /// JSON POST to `path` as the tenant holding `key`. Returns the response.
+    pub async fn post_as(&self, key: &str, path: &str, body: Value) -> reqwest::Response {
+        self.http
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(key)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// GET `path` as the tenant holding `key`.
+    pub async fn get_as(&self, key: &str, path: &str) -> Value {
+        self.http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(key)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
     }
 
     /// Authenticated JSON POST to `path`.

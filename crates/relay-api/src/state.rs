@@ -7,6 +7,8 @@ use relay_db::PgPool;
 use relay_worker::relayer::Relayer;
 use secrecy::SecretString;
 
+use crate::policy::RateLimits;
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
@@ -17,6 +19,7 @@ pub struct AppState {
     pub channels: Arc<Channels>,
     /// Validity of a prepared account creation, in seconds.
     pub account_ttl_secs: u64,
+    pub rate_limits: Arc<RateLimits>,
 }
 
 impl AppState {

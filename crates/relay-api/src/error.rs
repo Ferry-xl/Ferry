@@ -16,6 +16,8 @@ pub struct ApiError {
     pub message: String,
     pub op_codes: Vec<String>,
     pub transaction_id: Option<Uuid>,
+    /// Seconds, sent as `Retry-After`.
+    pub retry_after: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -41,7 +43,18 @@ impl ApiError {
             message: message.into(),
             op_codes: Vec::new(),
             transaction_id: None,
+            retry_after: None,
         }
+    }
+
+    pub fn forbidden(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, code, message)
+    }
+
+    pub fn too_many(code: impl Into<String>, message: impl Into<String>, retry_after: u64) -> Self {
+        let mut e = Self::new(StatusCode::TOO_MANY_REQUESTS, code, message);
+        e.retry_after = Some(retry_after.max(1));
+        e
     }
 
     pub fn unauthorized() -> Self {
@@ -92,6 +105,13 @@ impl IntoResponse for ApiError {
                 transaction_id: self.transaction_id,
             },
         };
-        (self.status, Json(body)).into_response()
+        let mut resp = (self.status, Json(body)).into_response();
+        if let Some(secs) = self.retry_after
+            && let Ok(v) = axum::http::HeaderValue::from_str(&secs.to_string())
+        {
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, v);
+        }
+        resp
     }
 }

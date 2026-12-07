@@ -75,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
         fee_limits: s.fee_limits(),
         channels,
         account_ttl_secs: s.account_ttl_secs,
+        rate_limits: Default::default(),
     };
 
     let shutdown = CancellationToken::new();

@@ -54,6 +54,7 @@ opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic", "trace"] }
 
 futures = "0.3"
+governor = "0.10"
 testcontainers-modules = { version = "0.15", features = ["postgres", "http_wait"] }
 
 [profile.dev.package."*"]

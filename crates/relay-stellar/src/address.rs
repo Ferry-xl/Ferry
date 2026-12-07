@@ -29,6 +29,21 @@ pub fn encode_g(k: &[u8; 32]) -> String {
     StrPublicKey(*k).to_string().as_str().to_owned()
 }
 
+/// Encodes a contract ID as a `C...` address.
+pub fn encode_contract(id: &[u8; 32]) -> String {
+    stellar_strkey::Contract(*id)
+        .to_string()
+        .as_str()
+        .to_owned()
+}
+
+/// Parses a `C...` contract address.
+pub fn parse_contract(s: &str) -> Result<[u8; 32], InvalidAddress> {
+    stellar_strkey::Contract::from_string(s)
+        .map(|c| c.0)
+        .map_err(|_| InvalidAddress)
+}
+
 /// Parses a `G...` address or `M...` muxed address to its raw ed25519 key.
 pub fn parse_account(s: &str) -> Result<[u8; 32], InvalidAddress> {
     if let Ok(pk) = StrPublicKey::from_string(s) {

@@ -24,7 +24,12 @@ use time::OffsetDateTime;
 use tracing::{Instrument, info};
 use uuid::Uuid;
 
-use crate::{auth::TenantAuth, error::ApiError, state::AppState};
+use crate::{
+    auth::TenantAuth,
+    error::ApiError,
+    policy::{Policed, limit_error, policy_error},
+    state::AppState,
+};
 
 const IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const MAX_IDEMPOTENCY_KEY_LEN: usize = 200;
@@ -86,7 +91,7 @@ pub async fn get(
 }
 
 pub async fn submit(
-    TenantAuth(tenant): TenantAuth,
+    Policed { tenant, policy }: Policed,
     State(st): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<SubmitRequest>,
@@ -108,6 +113,7 @@ pub async fn submit(
         verify_signatures(&st, &v).await?;
 
         let fee = checked_fee(&v, st.relayer.inclusion_fee, st.fee_limits).map_err(fee_error)?;
+        policy.check(&v, fee).map_err(|e| policy_error(&e))?;
         let signed = build_fee_bump(&v, &st.relayer.sponsor, &st.relayer.validation.network, fee)
             .map_err(ApiError::internal)?;
         let outer_xdr = encode_envelope(&signed.envelope).map_err(ApiError::internal)?;
@@ -132,10 +138,13 @@ pub async fn submit(
             inner_xdr,
             outer_xdr,
             outer_fee: fee,
-            max_fee: st.fee_limits.max_outer_fee(&v),
+            max_fee: policy.max_outer_fee(st.fee_limits.max_outer_fee(&v)),
             inner_max_time: max_time,
         };
         let id = match txs::insert(&st.pool, &new, idem.as_ref()).await? {
+            o @ (InsertOutcome::OverBudget | InsertOutcome::AccountLimitReached) => {
+                return Err(limit_error(&o).unwrap_or_else(|| ApiError::internal("limit")));
+            }
             InsertOutcome::Created(id) => id,
             InsertOutcome::Replay(id) => return current(&st, tenant, id, StatusCode::OK).await,
             InsertOutcome::KeyReused => return Err(key_reused()),

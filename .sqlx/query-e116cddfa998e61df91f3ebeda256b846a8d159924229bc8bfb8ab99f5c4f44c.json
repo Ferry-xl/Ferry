@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.sponsored_accounts, p.max_sponsored_accounts\n           FROM tenants t JOIN tenant_policies p ON p.tenant_id = t.id WHERE t.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sponsored_accounts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tenants",
+            "name": "sponsored_accounts"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "max_sponsored_accounts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tenant_policies",
+            "name": "max_sponsored_accounts"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "e116cddfa998e61df91f3ebeda256b846a8d159924229bc8bfb8ab99f5c4f44c"
+}

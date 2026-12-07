@@ -12,9 +12,15 @@ pub struct ApiKeyLookup {
 
 pub async fn create_tenant(pool: &PgPool, name: &str) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::now_v7();
+    let mut db = pool.begin().await?;
     sqlx::query!("INSERT INTO tenants (id, name) VALUES ($1, $2)", id, name)
-        .execute(pool)
+        .execute(&mut *db)
         .await?;
+    // Every tenant starts with the default policy.
+    sqlx::query!("INSERT INTO tenant_policies (tenant_id) VALUES ($1)", id)
+        .execute(&mut *db)
+        .await?;
+    db.commit().await?;
     Ok(id)
 }
 
